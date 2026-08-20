@@ -43,3 +43,11 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Secrets / signing (keep out of git)
+*.jks
+*.keystore
+**/key.properties
+ios/Flutter/ephemeral/
+.env
+.env.*
