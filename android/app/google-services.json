@@ -1,0 +1,56 @@
+﻿{
+    "project_info":  {
+                         "project_number":  "1058536503582",
+                         "project_id":  "algaithapp",
+                         "storage_bucket":  "algaithapp.firebasestorage.app"
+                     },
+    "client":  [
+                   {
+                       "client_info":  {
+                                           "mobilesdk_app_id":  "1:1058536503582:android:1dc4319eda01ddd6def10f",
+                                           "android_client_info":  {
+                                                                       "package_name":  "com.alghaith.app"
+                                                                   }
+                                       },
+                       "oauth_client":  [
+
+                                        ],
+                       "api_key":  [
+                                       {
+                                           "current_key":  "AIzaSyD343P0c3e8yTFfbapgDYKjwjnrSsf7DE8"
+                                       }
+                                   ],
+                       "services":  {
+                                        "appinvite_service":  {
+                                                                  "other_platform_oauth_client":  [
+
+                                                                                                  ]
+                                                              }
+                                    }
+                   },
+                   {
+                       "client_info":  {
+                                           "mobilesdk_app_id":  "1:1058536503582:android:1dc4319eda01ddd6def10f",
+                                           "android_client_info":  {
+                                                                       "package_name":  "com.alghaith.captain"
+                                                                   }
+                                       },
+                       "oauth_client":  [
+
+                                        ],
+                       "api_key":  [
+                                       {
+                                           "current_key":  "AIzaSyD343P0c3e8yTFfbapgDYKjwjnrSsf7DE8"
+                                       }
+                                   ],
+                       "services":  {
+                                        "appinvite_service":  {
+                                                                  "other_platform_oauth_client":  [
+
+                                                                                                  ]
+                                                              }
+                                    }
+                   }
+               ],
+    "configuration_version":  "1"
+}

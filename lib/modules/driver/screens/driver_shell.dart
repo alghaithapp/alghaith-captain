@@ -1,0 +1,442 @@
+import 'dart:async';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:provider/provider.dart';
+
+import '../../../core/realtime/realtime_subscription_mixin.dart';
+import '../../../core/theme/app_colors.dart';
+import '../../notifications/services/push_notification_service.dart';
+import '../../taxi/providers/taxi_provider.dart';
+import '../../taxi/models/taxi_request.dart';
+import '../../taxi/screens/driver/driver_home_screen.dart';
+import '../../taxi/screens/driver/driver_request_screen.dart';
+import '../../taxi/screens/driver/driver_bazaar_screen.dart';
+import '../../taxi/screens/driver/driver_earnings_screen.dart';
+import '../../taxi/services/driver_presence_service.dart';
+import '../../taxi/services/taxi_socket_service.dart';
+import '../../../services/taxi_request_coordinator.dart';
+import '../../taxi/services/taxi_api_service.dart';
+import '../../taxi/utils/driver_readiness.dart';
+import '../../taxi/widgets/driver_readiness_banner.dart';
+import '../../auth/providers/auth_provider_context.dart';
+import '../../courier/providers/courier_provider_context.dart';
+import '../../../providers/app_shell_context.dart';
+import '../services/driver_service.dart';
+import '../../taxi/providers/taxi_provider_context.dart';
+import '../../../utils/driver_profile_fields.dart';
+import '../../../services/supabase_service.dart';
+import '../../../services/app_realtime_service.dart';
+import '../../../utils/role_notification_poller.dart';
+import '../../../utils/role_switch_notifications.dart';
+import '../../../widgets/safe_bottom_bar.dart';
+import 'driver_account_screen.dart';
+import 'driver_jobs_screen.dart';
+
+class DriverShell extends StatefulWidget {
+  const DriverShell({super.key});
+
+  @override
+  State<DriverShell> createState() => _DriverShellState();
+}
+
+class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixin {
+  int _currentIndex = 0;
+  Timer? _locationTimer;
+  bool _isDesignatedBazaar = false;
+
+  List<Widget> get _screens {
+    if (_isDesignatedBazaar) {
+      return const [
+        DriverHomeScreen(),
+        DriverRequestScreen(),
+        DriverBazaarScreen(),
+        DriverJobsScreen(),
+        DriverEarningsScreen(),
+        DriverAccountScreen(),
+      ];
+    }
+    return const [
+      DriverHomeScreen(),
+      DriverRequestScreen(),
+      DriverJobsScreen(),
+      DriverEarningsScreen(),
+      DriverAccountScreen(),
+    ];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!context.mounted) return;
+      RoleSwitchNotificationPresenter.showIfNeeded(context);
+      final shell = context.shellProvider;
+      final phone = context.authProvider.authPhone;
+
+      // التوجيه الفوري عند فتح التطبيق من إشعار
+      final pendingTab = shell.takePendingDriverTab();
+      if (pendingTab != null && pendingTab >= 0) {
+        _currentIndex = pendingTab;
+      }
+      final pendingOrderId = shell.takePendingOrderId('driver');
+      if (pendingOrderId != null && pendingOrderId.isNotEmpty) {
+        unawaited(context.read<TaxiProvider>().fetchIncomingRequests());
+        unawaited(context.courierProvider.refreshCourierOrders());
+      }
+
+      if (phone != null && phone.isNotEmpty) {
+        unawaited(_ensurePushBinding(phone));
+        _initDriverLocation(phone);
+        _startDriverLocationUpdates();
+        // استطلاع دوري للرحلة النشطة (احتياطي قوي إذا انقطع Realtime)
+        context.read<TaxiProvider>().startPolling(isDriver: true, phone: phone);
+        context.read<TaxiProvider>().loadDriverHistory();
+        unawaited(context.courierProvider.refreshCourierOrders());
+        unawaited(_checkBazaarDesignation());
+        AppRealtimeService.instance.connectCourier(
+          phone: phone,
+          onPoolEvent: (_) {
+            if (mounted) {
+              unawaited(context.courierProvider.refreshCourierOrders());
+            }
+          },
+          onOrderStatus: (_) {
+            if (mounted) {
+              unawaited(context.courierProvider.refreshCourierOrders());
+            }
+          },
+        );
+
+        final sub = SupabaseService.realtime.subscribeToTable(
+          table: 'taxi_requests',
+          filterColumn: 'driver_phone',
+          filterValue: phone,
+          onData: (_) {
+            if (!context.mounted) return;
+            context.read<TaxiProvider>().loadDriverActiveRequest();
+          },
+        );
+        trackChannel(sub);
+      }
+    });
+  }
+
+  Future<void> _checkBazaarDesignation() async {
+    try {
+      final ok = await context.read<TaxiProvider>().isDesignatedBazaarDriver();
+      if (!mounted) return;
+      setState(() {
+        _isDesignatedBazaar = ok;
+        if (!_isDesignatedBazaar && _currentIndex >= _screens.length) {
+          _currentIndex = 0;
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _ensurePushBinding(String phone) async {
+    try {
+      await PushNotificationService.instance.ensureUserBinding(phone);
+      debugPrint('DriverShell: FCM token bound for $phone');
+    } catch (e) {
+      debugPrint('DriverShell: push binding error: $e');
+    }
+  }
+
+  Future<void> _initDriverLocation(String phone) async {
+    if (!mounted) return;
+    final taxi = context.read<TaxiProvider>();
+    final driverService = context.read<DriverService>();
+
+    // اتصال Socket.io فوراً (قبل اكتمال فحوصات الجاهزية الشبكية) — الكابتن
+    // يستقبل الطلبات اللحظية من أول لحظة حتى لو تأخر رفع «متصل».
+    final earlyProfile = Map<String, dynamic>.from(
+      driverService.driverProfile ?? {},
+    );
+    final earlyTaxiType = DriverProfileFields.taxiTypeOrDefault(earlyProfile);
+    _connectTaxiSocket(taxiType: earlyTaxiType);
+
+    await bootstrapDriverReadiness(
+      driver: driverService,
+      taxiProvider: taxi,
+      phone: phone,
+    );
+    if (!mounted) return;
+
+    final profile = Map<String, dynamic>.from(
+      driverService.driverProfile ?? {},
+    );
+    final lat = (profile['latitude'] ?? profile['lat']) as num?;
+    final lng = (profile['longitude'] ?? profile['lng']) as num?;
+    final taxiType = DriverProfileFields.taxiTypeOrDefault(profile);
+
+    taxi.startIncomingPolling(
+      phone: phone,
+      lat: lat?.toDouble(),
+      lng: lng?.toDouble(),
+      taxiType: taxiType,
+    );
+
+    // إن تغيّر نوع المركبة بعد تحميل الملف، أعد ربط السوكيت بالغرفة الصحيحة.
+    if (taxiType != earlyTaxiType) {
+      _connectTaxiSocket(taxiType: taxiType);
+    }
+    // السوكيت متصل منذ البداية — لا داعي لتكرار الاتصال هنا.
+  }
+
+  /// ربط سوكيت الكابتن: ينضم لغرفة نوعه ويستقبل الطلبات الجديدة فوراً.
+  void _connectTaxiSocket({required String taxiType}) {
+    if (!mounted) return;
+    TaxiSocketService.instance.connectDriver(
+      taxiType: taxiType,
+      onPoolNew: (data) {
+        if (!mounted) return;
+        final taxiProvider = context.read<TaxiProvider>();
+        final request = TaxiRequest.fromMap(data);
+        if (request.id.isNotEmpty) {
+          taxiProvider.injectIncomingRequest(request);
+          TaxiRequestCoordinator.presentRequest(request);
+        }
+        unawaited(taxiProvider.fetchIncomingRequests());
+      },
+      onCancelled: (data) {
+        if (!mounted) return;
+        final taxiProvider = context.read<TaxiProvider>();
+        final requestId = (data['requestId'] ?? data['id'] ?? '')
+            .toString()
+            .trim();
+        if (requestId.isNotEmpty) {
+          taxiProvider.handleIncomingCancelled(requestId);
+          TaxiRequestCoordinator.dismissIfShowing(requestId);
+        }
+        unawaited(taxiProvider.fetchIncomingRequests());
+        unawaited(taxiProvider.loadDriverActiveRequest());
+      },
+    );
+  }
+
+  void _startDriverLocationUpdates() {
+    _locationTimer?.cancel();
+    if (DriverPresenceService.instance.isRunning) return;
+
+    _locationTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
+      if (!mounted) return;
+      try {
+        LocationPermission permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.denied ||
+            permission == LocationPermission.deniedForever) {
+          return;
+        }
+
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 10,
+          ),
+        ).timeout(const Duration(seconds: 8));
+
+        if (!mounted) return;
+        final taxi = context.read<TaxiProvider>();
+        final activeTrip = taxi.currentRequest;
+        final hasActiveTrip = activeTrip != null &&
+            activeTrip.id.isNotEmpty &&
+            !activeTrip.isCompleted &&
+            !activeTrip.isCancelled;
+
+        if (hasActiveTrip) {
+          await taxi.updateDriverTripLocation(
+            requestId: activeTrip.id,
+            lat: pos.latitude,
+            lng: pos.longitude,
+          );
+        }
+
+        if (!mounted) return;
+        final driver = context.read<DriverService>();
+        final profile =
+            Map<String, dynamic>.from(driver.driverProfile ?? {});
+        final taxiType = DriverProfileFields.taxiTypeOrDefault(profile);
+        await TaxiApiService.updateDriverPresenceLocation(
+          lat: pos.latitude,
+          lng: pos.longitude,
+          taxiType: taxiType,
+        );
+        profile['latitude'] = pos.latitude;
+        profile['longitude'] = pos.longitude;
+        profile['lat'] = pos.latitude;
+        profile['lng'] = pos.longitude;
+
+        if (!mounted) return;
+        taxi.updateIncomingPollLocation(
+          lat: pos.latitude,
+          lng: pos.longitude,
+        );
+
+        final phone = context.authProvider.authPhone;
+        if (phone != null && phone.isNotEmpty && !taxi.isOnline) {
+          await DriverReadiness.syncDriverOnlineFromReadiness(
+            driver: driver,
+            taxiProvider: taxi,
+            phone: phone,
+            captureLocationIfMissing: false,
+          );
+        }
+      } catch (_) {}
+    });
+  }
+
+  @override
+  void dispose() {
+    _locationTimer?.cancel();
+    // لا نوقف DriverPresenceService — يبقى السائق متصلاً بالخلفية.
+    context.read<TaxiProvider>().stopPolling();
+    disposeRealtime();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _resolvePendingNavigation();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const accentColor = AppColors.accent;
+
+    return RoleNotificationPoller(
+      role: 'driver',
+      onRefresh: (context) async {
+        await Future.wait([
+          context.taxiProvider.refreshDriverTaxiRequests(),
+          context.courierProvider.refreshCourierOrders(),
+        ]);
+      },
+      pollBanners: (context) => context.taxiProvider.pollTaxiBanners(),
+      child: Scaffold(
+        backgroundColor:
+            isDark ? const Color(0xFF111111) : const Color(0xFFF2F2F7),
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              const DriverReadinessBanner(),
+              Expanded(child: _screens[_currentIndex]),
+            ],
+          ),
+        ),
+        bottomNavigationBar: SafeBottomBar(
+          color: isDark
+              ? const Color(0xFF1A1A1A)
+              : Colors.white.withValues(alpha: 0.95),
+          boxShadow: [
+            BoxShadow(
+              color: accentColor.withValues(alpha: isDark ? 0.18 : 0.08),
+              blurRadius: 20,
+              offset: const Offset(0, -5),
+            ),
+          ],
+          child: SizedBox(
+            height: 76,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                _navItem(0, CupertinoIcons.house_fill, accentColor, 'الرئيسية'),
+                _navItem(1, CupertinoIcons.bell_fill, accentColor, 'الطلبات',
+                    badge: _pendingCount(context)),
+                if (_isDesignatedBazaar)
+                  _navItem(2, Icons.storefront_rounded, accentColor, 'البازار',
+                      badge: _bazaarBadge(context)),
+                _navItem(
+                  _isDesignatedBazaar ? 3 : 2,
+                  Icons.route_rounded,
+                  accentColor,
+                  'رحلاتي',
+                ),
+                _navItem(
+                  _isDesignatedBazaar ? 4 : 3,
+                  CupertinoIcons.money_dollar_circle_fill,
+                  accentColor,
+                  'الأرباح',
+                ),
+                _navItem(
+                  _isDesignatedBazaar ? 5 : 4,
+                  CupertinoIcons.person_fill,
+                  accentColor,
+                  'الحساب',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// التوجيه الفوري عند فتح التطبيق من إشعار (حتى لو كان التطبيق في الخلفية)
+  void _resolvePendingNavigation() {
+    final shell = context.shellProvider;
+    final pendingTab = shell.takePendingDriverTab();
+    if (pendingTab != null && pendingTab >= 0 && pendingTab != _currentIndex) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() => _currentIndex = pendingTab);
+        final pendingOrderId = shell.takePendingOrderId('driver');
+        if (pendingOrderId != null && pendingOrderId.isNotEmpty) {
+          unawaited(context.read<TaxiProvider>().fetchIncomingRequests());
+          unawaited(context.courierProvider.refreshCourierOrders());
+        }
+      });
+    }
+  }
+
+  int _pendingCount(BuildContext context) {
+    final taxiCount =
+        context.watch<TaxiProvider>().visibleTaxiIncomingRequests.length;
+    final deliveryCount =
+        context.watchCourierProvider().deliveryIncomingOrders.length;
+    return taxiCount + deliveryCount;
+  }
+
+  int _bazaarBadge(BuildContext context) {
+    final active = context.watch<TaxiProvider>().currentRequest;
+    if (active != null &&
+        active.isBazaarDelivery &&
+        !active.isCompleted &&
+        !active.isCancelled) {
+      return 1;
+    }
+    return 0;
+  }
+
+  Widget _navItem(int index, IconData icon, Color accentColor, String label,
+      {int badge = 0}) {
+    final isActive = _currentIndex == index;
+    final iconWidget = Icon(icon,
+        color: isActive ? accentColor : CupertinoColors.systemGrey, size: 39);
+
+    return GestureDetector(
+      onTap: () => setState(() => _currentIndex = index),
+      behavior: HitTestBehavior.opaque,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          badge > 0
+              ? Badge(
+                  label: Text('$badge'),
+                  child: iconWidget,
+                )
+              : iconWidget,
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
+              color: isActive ? accentColor : CupertinoColors.systemGrey,
+              fontFamily: 'Cairo',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
