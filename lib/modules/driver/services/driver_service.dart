@@ -60,9 +60,16 @@ class DriverService extends ChangeNotifier {
   bool get isDriverProfileComplete =>
       DriverProfileFields.isComplete(_driverProfile);
 
+  /// ملف موجود/معتمد يكفي لدخول التطبيق دون إعادة نموذج التسجيل.
+  bool get isDriverRegisteredForSession =>
+      DriverProfileFields.isRegisteredForSession(_driverProfile);
+
   // ── Cross-domain setters ──────────────────────────────────────
   void updateAuthPhone(String? phone) => _authPhone = phone;
   void updateUserRole(String? role) => _userRole = role;
+
+  /// يُستدعى بعد حفظ الملف لمزامنة النسخة المحلية للجلسة.
+  Future<void> Function()? requestSessionBackup;
 
   /// تحميل ملف السائق من بيانات السيرفر (دون حفظ)
   void loadProfileFromRemoteState(Map<String, dynamic>? state) {
@@ -70,6 +77,7 @@ class DriverService extends ChangeNotifier {
     final dp = state['driverProfile'];
     if (dp is Map) {
       _driverProfile = Map<String, dynamic>.from(dp);
+      notifyListeners();
     }
   }
 
@@ -165,21 +173,27 @@ class DriverService extends ChangeNotifier {
     }
   }
 
-  /// يزامن ملف السائق مع السيرفر. إن لم يوجد أي سجل لدى الإدارة (فشل الحفظ
-  /// سابقاً) تُمسح الحالة المحلية ليعود السائق لشاشة إكمال البيانات
-  /// بدل البقاء في "بانتظار الموافقة" بلا أي طلب لدى الإدارة.
+  /// يزامن ملف السائق مع السيرفر. إن وُجد يُطبَّق، وإن لم يوجد سجل
+  /// لدى الإدارة تُمسح الحالة المحلية غير المعتمدة فقط.
   Future<void> reconcileWithServerProfile() async {
     final phone = _authPhone?.trim();
     if (phone == null || phone.isEmpty) return;
     try {
       final serverProfile = await SupabaseService.loadDriverProfile(phone);
-      if (serverProfile == null || serverProfile.isEmpty) {
-        if (_driverProfile != null) {
-          debugPrint('Driver: no server profile — clearing local pending state.');
-          _driverProfile = null;
-          _driverType = null;
-          notifyListeners();
-        }
+      if (serverProfile != null && serverProfile.isNotEmpty) {
+        _driverProfile = Map<String, dynamic>.from(serverProfile);
+        notifyListeners();
+        try {
+          await _persistLocalBackup();
+        } catch (_) {}
+        return;
+      }
+      // لا تمسح ملفاً معتمداً عند استجابة فارغة مؤقتة.
+      if (_driverProfile != null && !isDriverApproved) {
+        debugPrint('Driver: no server profile — clearing local pending state.');
+        _driverProfile = null;
+        _driverType = null;
+        notifyListeners();
       }
     } catch (error) {
       debugPrint('Driver: reconcileWithServerProfile error: $error');
@@ -247,5 +261,9 @@ class DriverService extends ChangeNotifier {
     };
   }
 
-  Future<void> _persistLocalBackup() async {}
+  Future<void> _persistLocalBackup() async {
+    final cb = requestSessionBackup;
+    if (cb == null) return;
+    await cb();
+  }
 }

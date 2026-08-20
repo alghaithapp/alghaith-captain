@@ -472,6 +472,11 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
               Navigator.of(context).pop();
               return;
             }
+            // في تطبيق الكابتن لا نبدّل إلى زبون — تسجيل خروج فقط.
+            if (_isDriver) {
+              app.resetAll();
+              return;
+            }
             app.setUserRole('customer');
           },
         ),

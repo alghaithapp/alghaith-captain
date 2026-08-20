@@ -96,7 +96,7 @@ class DriverProfileFields {
   }
 
   static bool isComplete(Map<String, dynamic>? profile) {
-    final type = taxiType(profile);
+    final type = taxiTypeOrDefault(profile);
     final hasVehicleReg = !needsVehicleRegistration(type) ||
         (vehicleRegFrontImage(profile).isNotEmpty &&
             vehicleRegBackImage(profile).isNotEmpty);
@@ -114,6 +114,17 @@ class DriverProfileFields {
         idBackImage(profile).isNotEmpty &&
         residenceCardImage(profile).isNotEmpty &&
         hasVehicleReg;
+  }
+
+  /// هل يوجد ملف كابتن مسجّل سابقاً يكفي لتجاوز شاشة الإعداد الأولى؟
+  /// (حسابات قديمة من تطبيق الغيث قد تفتقد حقولاً جديدة لكنها معتمدة/موجودة).
+  static bool isRegisteredForSession(Map<String, dynamic>? profile) {
+    if (profile == null || profile.isEmpty) return false;
+    if (isApproved(profile)) return true;
+    if (isComplete(profile)) return true;
+    return name(profile).isNotEmpty &&
+        phone(profile).isNotEmpty &&
+        (plate(profile).isNotEmpty || vehicle(profile).isNotEmpty);
   }
 
   static bool isApproved(Map<String, dynamic>? profile) =>

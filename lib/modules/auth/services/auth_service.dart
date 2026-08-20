@@ -774,8 +774,10 @@ class AuthService extends ChangeNotifier {
         _hasLocalBackup = false;
         return;
       }
-      _hasLocalBackup = snapshot.customerName.isNotEmpty &&
-          snapshot.customerPhone.isNotEmpty;
+      _hasLocalBackup = (snapshot.customerName.isNotEmpty &&
+              snapshot.customerPhone.isNotEmpty) ||
+          (snapshot.driverProfile != null &&
+              snapshot.driverProfile!.isNotEmpty);
 
       _userRole = snapshot.userRole ?? _userRole;
       _hasAdminAccess = snapshot.hasAdminAccess;

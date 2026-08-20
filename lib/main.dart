@@ -328,7 +328,8 @@ class _CaptainAppState extends State<CaptainApp> {
     if (auth.userRole == 'driver') return;
     _forcingDriverRole = true;
     try {
-      await auth.setUserRole('driver');
+      final app = context.read<AppProvider>();
+      await app.setUserRole('driver');
     } catch (e) {
       debugPrint('CAPTAIN_FORCE_DRIVER_ROLE: $e');
     } finally {
@@ -354,7 +355,11 @@ class _CaptainAppState extends State<CaptainApp> {
         return const ExitConfirmScope(child: CaptainLoginScreen());
       }
 
-      if (auth.isRestoring && !appProvider.isReady) {
+      // انتظر اكتمال تحميل الحساب قبل قرار الإعداد/المنزل.
+      if (appProvider.isLoadingAccountFromServer ||
+          auth.isLoggingIn ||
+          auth.isRestoring ||
+          !auth.isReady) {
         return const ExitConfirmScope(child: _LoadingOverlay());
       }
 
@@ -362,7 +367,7 @@ class _CaptainAppState extends State<CaptainApp> {
         return const ExitConfirmScope(child: _LoadingOverlay());
       }
 
-      if (!driver.isDriverProfileComplete) {
+      if (!driver.isDriverRegisteredForSession) {
         return wrapLocation(
           const ExitConfirmScope(child: OperatorSetupScreen(role: 'driver')),
         );

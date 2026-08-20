@@ -128,7 +128,10 @@ class AppProvider extends ChangeNotifier {
       merchant.applyMerchantStoreSnapshot(store);
       auth.updateMerchantStore(merchant.merchantStore);
     });
-    auth.setOnApplyDriverProfile((profile) => driver.loadProfileFromRemoteState({'driverProfile': profile}));
+    auth.setOnApplyDriverProfile((profile) {
+      auth.updateDriverProfile(profile);
+      driver.loadProfileFromRemoteState({'driverProfile': profile});
+    });
     auth.setOnApplyCourierProfile((profile) => delivery.loadProfileFromRemoteState({'courierProfile': profile}));
     auth.setOnApplyLocalBackupItems(
       (items) => merchant.loadInitialData(items, persist: false),
@@ -209,6 +212,8 @@ class AppProvider extends ChangeNotifier {
       await auth.setPhoneSession(auth.authPhone ?? '', sessionToken: auth.sessionToken);
     });
     delivery.setOnRefreshDriverProfile(() => driver.reconcileWithServerProfile());
+
+    driver.requestSessionBackup = auth.persistSessionBackup;
 
     // Admin → restore remote session & taxi refresh
     admin.setOnRestoreRemoteSession((phone) async {
@@ -297,9 +302,11 @@ class AppProvider extends ChangeNotifier {
   }
 
   Future<void> _ensureDriverProfileLoaded() async {
-    if (driver.hasDriverProfile) return;
     final phone = _trimmedOrNull(auth.authPhone);
     if (phone == null) return;
+
+    // إن كان الملف مكتملاً/معتمداً لا حاجة لإعادة الجلب فوراً.
+    if (driver.isDriverRegisteredForSession) return;
 
     try {
       final snapshot =
@@ -307,7 +314,7 @@ class AppProvider extends ChangeNotifier {
       final local = snapshot?.driverProfile;
       if (local != null && local.isNotEmpty) {
         driver.loadProfileFromRemoteState({'driverProfile': local});
-        if (driver.hasDriverProfile) return;
+        if (driver.isDriverRegisteredForSession) return;
       }
     } catch (error) {
       debugPrint('ENSURE_DRIVER_LOCAL_ERROR: $error');
@@ -315,6 +322,12 @@ class AppProvider extends ChangeNotifier {
 
     if (!SupabaseService.isConfigured) return;
     try {
+      // المصدر الرسمي: جدول driver_profiles وليس app_state القديمً.
+      final remote = await SupabaseService.loadDriverProfile(phone);
+      if (remote != null && remote.isNotEmpty) {
+        driver.loadProfileFromRemoteState({'driverProfile': remote});
+        return;
+      }
       final state = await SupabaseService.loadUserState(phone);
       if (state != null) {
         driver.loadProfileFromRemoteState(state);
@@ -337,6 +350,7 @@ class AppProvider extends ChangeNotifier {
         // بعد استعادة الجلسة يجب مزامنة TaxiProvider (هاتف/دور)
         // وإلا تبقى رحلات الكابتن فارغة بعد القبول رغم وجود طلب نشط في السيرفر.
         _propagateCrossDomainState();
+        await _ensureDriverProfileLoaded();
       }
     } catch (error) {
       debugPrint('CRITICAL: Initial load failed: $error');
