@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:latlong2/latlong.dart' as latlong2;
@@ -11,11 +13,15 @@ import '../../models/taxi_request.dart';
 import '../../providers/taxi_provider.dart';
 import '../../services/driver_presence_service.dart';
 import '../../utils/driver_readiness.dart';
+import '../../utils/taxi_distance_calculator.dart';
 import '../../utils/taxi_driver_request_actions.dart';
 import '../../utils/taxi_labels.dart';
 import '../../utils/taxi_stop_wait_options.dart';
+import '../../widgets/driver_to_pickup_away_text.dart';
+import '../../widgets/taxi_admin_request_badge.dart';
 import '../../widgets/taxi_map_widget.dart';
 import '../../widgets/taxi_party_avatar.dart';
+import '../../widgets/taxi_trip_kind_badge.dart';
 import 'driver_earnings_screen.dart';
 import 'driver_trip_screen.dart';
 
@@ -34,9 +40,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      context.read<TaxiProvider>().loadDriverHistory();
-    });
+    // التاريخ يُحمَّل مسبقاً من DriverShell — لا نعيد الطلب عند كل بناء للرئيسية.
   }
 
   Future<void> _goOfflineManually(
@@ -203,21 +207,25 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   request: pendingRequests.first,
                   isAccepting: _isAccepting,
                   isRejecting: _isRejecting,
-                  onReject: () async {
+                  onReject: () {
                     setState(() => _isRejecting = true);
-                    await handleDriverRejectRequest(
-                      context,
-                      pendingRequests.first,
-                    );
-                    if (mounted) setState(() => _isRejecting = false);
+                    unawaited(() async {
+                      await handleDriverRejectRequest(
+                        context,
+                        pendingRequests.first,
+                      );
+                      if (mounted) setState(() => _isRejecting = false);
+                    }());
                   },
-                  onAccept: () async {
+                  onAccept: () {
                     setState(() => _isAccepting = true);
-                    await handleDriverAcceptRequest(
-                      context,
-                      pendingRequests.first,
-                    );
-                    if (mounted) setState(() => _isAccepting = false);
+                    unawaited(() async {
+                      await handleDriverAcceptRequest(
+                        context,
+                        pendingRequests.first,
+                      );
+                      if (mounted) setState(() => _isAccepting = false);
+                    }());
                   },
                 ),
               ),
@@ -717,8 +725,8 @@ class _IncomingRequestCard extends StatelessWidget {
     final customerName = request.customerNameAr.trim().isNotEmpty
         ? request.customerNameAr.trim()
         : 'زبون';
-    final distanceLabel = request.billedDistanceKm > 0
-        ? '${request.billedDistanceKm.toStringAsFixed(1)} كم'
+    final tripDistanceLabel = request.billedDistanceKm > 0
+        ? 'الرحلة ${TaxiDistanceCalculator.formatDistanceKm(request.billedDistanceKm)}'
         : null;
     final busy = isAccepting || isRejecting;
 
@@ -760,11 +768,9 @@ class _IncomingRequestCard extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            request.isAdminCustomer
-                                ? 'طلب من الإدارة'
-                                : 'طلب جديد',
-                            style: const TextStyle(
+                          const Text(
+                            'طلب جديد',
+                            style: TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w900,
                               fontFamily: 'Cairo',
@@ -772,39 +778,67 @@ class _IncomingRequestCard extends StatelessWidget {
                               height: 1.1,
                             ),
                           ),
-                          if (request.isAdminCustomer)
-                            const Text(
-                              'صاحب الطلب من إدارة الغيث',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontFamily: 'Cairo',
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFF0EA5E9),
-                              ),
-                            ),
+                          if (request.isAdminCustomer) ...[
+                            const SizedBox(height: 4),
+                            const TaxiAdminRequestBadge(compact: true),
+                          ],
                         ],
                       ),
                     ),
-                    if (distanceLabel != null)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.accent.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          distanceLabel,
-                          style: const TextStyle(
-                            fontFamily: 'Cairo',
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.accentDark,
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: DriverToPickupAwayText(
+                            pickupLat: request.pickupLat,
+                            pickupLng: request.pickupLng,
+                            loadingText: 'حساب…',
+                            style: const TextStyle(
+                              fontFamily: 'Cairo',
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.primary,
+                            ),
+                            loadingStyle: const TextStyle(
+                              fontFamily: 'Cairo',
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.primary,
+                            ),
                           ),
                         ),
-                      ),
+                        if (tripDistanceLabel != null) ...[
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.accent.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              tripDistanceLabel,
+                              style: const TextStyle(
+                                fontFamily: 'Cairo',
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.accentDark,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ],
                 ),
                 const SizedBox(height: 14),
@@ -839,6 +873,11 @@ class _IncomingRequestCard extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TaxiTripKindBadge(request: request),
                 ),
                 const SizedBox(height: 14),
                 _MiniRouteTimeline(

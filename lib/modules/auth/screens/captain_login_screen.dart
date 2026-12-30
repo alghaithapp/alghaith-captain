@@ -467,18 +467,6 @@ class _CaptainLoginCard extends StatelessWidget {
                   ),
           ),
           const SizedBox(height: 16),
-          const Text(
-            'هذا التطبيق مخصص لكابتن سائق التاكسي فقط.\nللزبائن والتجّار استخدم تطبيق الغيث.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontFamily: 'Cairo',
-              fontSize: 12.5,
-              height: 1.5,
-              color: Color(0xFF7A4D00),
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 12),
           _SupportButton(onPressed: onSupportPressed),
         ],
       ),

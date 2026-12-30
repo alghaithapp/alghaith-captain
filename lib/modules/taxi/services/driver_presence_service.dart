@@ -9,6 +9,7 @@ import '../../../services/battery_optimization_service.dart';
 import '../providers/taxi_provider.dart';
 import 'taxi_api_service.dart';
 import 'driver_presence_store.dart';
+import 'taxi_driver_background_sync.dart';
 
 typedef DriverProfileReader = Map<String, dynamic>? Function();
 typedef DriverProfileWriter = Future<void> Function(Map<String, dynamic> profile);
@@ -25,6 +26,7 @@ class DriverPresenceService {
 
   StreamSubscription<Position>? _positionSub;
   Timer? _pushRebindTimer;
+  DateTime? _lastIosIncomingFetchAt;
   String? _activePhone;
   TaxiProvider? _taxi;
   DriverProfileReader? _readProfile;
@@ -47,8 +49,8 @@ class DriverPresenceService {
     if (!kIsWeb && Platform.isAndroid) {
       return AndroidSettings(
         accuracy: LocationAccuracy.high,
-        distanceFilter: 15,
-        intervalDuration: const Duration(seconds: 12),
+        distanceFilter: 30,
+        intervalDuration: const Duration(seconds: 20),
         foregroundNotificationConfig: const ForegroundNotificationConfig(
           notificationTitle: 'الغيث — سائق تكسي',
           notificationText: 'أنت متصل وتستقبل طلبات التكسي',
@@ -61,13 +63,15 @@ class DriverPresenceService {
       return AppleSettings(
         accuracy: LocationAccuracy.high,
         activityType: ActivityType.automotiveNavigation,
-        distanceFilter: 15,
+        distanceFilter: 30,
         showBackgroundLocationIndicator: true,
+        allowBackgroundLocationUpdates: true,
+        pauseLocationUpdatesAutomatically: false,
       );
     }
     return const LocationSettings(
       accuracy: LocationAccuracy.high,
-      distanceFilter: 15,
+      distanceFilter: 30,
     );
   }
 
@@ -298,6 +302,7 @@ class DriverPresenceService {
         lat: pos.latitude,
         lng: pos.longitude,
         taxiType: taxiType,
+        available: !hasActiveTrip,
       );
     } catch (error) {
       debugPrint('DriverPresence: presence location failed: $error');
@@ -313,5 +318,23 @@ class DriverPresenceService {
       lat: pos.latitude,
       lng: pos.longitude,
     );
+
+    unawaited(
+      TaxiDriverBackgroundSync.persistDriverLocation(pos.latitude, pos.longitude),
+    );
+
+    // iOS: كل تحديث موقع في الخلفية = فحص سريع للطلبات (بديل الـ Socket المقطوع).
+    if (!kIsWeb &&
+        Platform.isIOS &&
+        taxi.isOnline &&
+        !hasActiveTrip) {
+      final now = DateTime.now();
+      if (_lastIosIncomingFetchAt == null ||
+          now.difference(_lastIosIncomingFetchAt!) >=
+              const Duration(seconds: 12)) {
+        _lastIosIncomingFetchAt = now;
+        unawaited(taxi.fetchIncomingRequests());
+      }
+    }
   }
 }

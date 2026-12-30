@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/realtime/realtime_subscription_mixin.dart';
@@ -14,10 +13,9 @@ import '../../taxi/screens/driver/driver_home_screen.dart';
 import '../../taxi/screens/driver/driver_request_screen.dart';
 import '../../taxi/screens/driver/driver_bazaar_screen.dart';
 import '../../taxi/screens/driver/driver_earnings_screen.dart';
-import '../../taxi/services/driver_presence_service.dart';
+import '../../taxi/services/taxi_driver_background_sync.dart';
 import '../../taxi/services/taxi_socket_service.dart';
 import '../../../services/taxi_request_coordinator.dart';
-import '../../taxi/services/taxi_api_service.dart';
 import '../../taxi/utils/driver_readiness.dart';
 import '../../taxi/widgets/driver_readiness_banner.dart';
 import '../../auth/providers/auth_provider_context.dart';
@@ -43,11 +41,11 @@ class DriverShell extends StatefulWidget {
 
 class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixin {
   int _currentIndex = 0;
-  Timer? _locationTimer;
   bool _isDesignatedBazaar = false;
+  late List<Widget> _screens = _buildScreens(false);
 
-  List<Widget> get _screens {
-    if (_isDesignatedBazaar) {
+  List<Widget> _buildScreens(bool bazaar) {
+    if (bazaar) {
       return const [
         DriverHomeScreen(),
         DriverRequestScreen(),
@@ -66,14 +64,80 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
     ];
   }
 
+  Future<void> _openPendingIncomingRequest(String requestId) async {
+    if (!mounted) return;
+    final taxi = context.read<TaxiProvider>();
+    final id = requestId.trim();
+    if (id.isEmpty) return;
+
+    TaxiRequest? existing;
+    for (final r in taxi.incomingRequests) {
+      if (r.id == id) {
+        existing = r;
+        break;
+      }
+    }
+    if (existing != null) {
+      TaxiRequestCoordinator.presentRequest(existing, force: true);
+    }
+
+    try {
+      final full = await taxi.getTaxiRequestById(id);
+      if (!mounted) return;
+      if (full != null &&
+          full.id.isNotEmpty &&
+          !full.isCancelled &&
+          full.statusKey == 'pending') {
+        if (taxi.injectIncomingRequest(full)) {
+          TaxiRequestCoordinator.presentRequest(full, force: true);
+        }
+      }
+    } catch (_) {}
+    unawaited(taxi.fetchIncomingRequests());
+  }
+
+  Future<void> _applyBackgroundPendingRequests() async {
+    if (!mounted) return;
+    final pending = await TaxiDriverBackgroundSync.drainPendingRequests();
+    if (!mounted || pending.isEmpty) return;
+    final taxi = context.read<TaxiProvider>();
+    for (final request in pending) {
+      if (taxi.injectIncomingRequest(request)) {
+        TaxiRequestCoordinator.presentRequest(request, force: true);
+      }
+    }
+  }
+
+  /// يجهّز الطلبات/الرحلات/الأرباح/التوصيل في الخلفية فور دخول الشِل.
+  Future<void> _prefetchDriverWorkspace(String phone) async {
+    if (!mounted) return;
+    final taxi = context.read<TaxiProvider>();
+    final courier = context.courierProvider;
+    await Future.wait([
+      taxi.fetchIncomingRequests().then((_) {}, onError: (_) {}),
+      taxi.loadDriverActiveRequest().then((_) {}, onError: (_) {}),
+      taxi.loadDriverHistory().then((_) {}, onError: (_) {}),
+      taxi.refreshDriverTaxiRequests().then((_) {}, onError: (_) {}),
+      taxi.refreshDriverPenaltyStatus().then((_) {}, onError: (_) {}),
+      courier.refreshCourierOrders().then((_) {}, onError: (_) {}),
+    ]);
+  }
+
   @override
   void initState() {
     super.initState();
+    // أسرع مسار: إن وُجد طلب معلّق من الإشعار، حاول عرضه في أول إطار.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!context.mounted) return;
+      TaxiRequestCoordinator.flushPendingPresent(force: true);
+      unawaited(_applyBackgroundPendingRequests());
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!context.mounted) return;
       RoleSwitchNotificationPresenter.showIfNeeded(context);
       final shell = context.shellProvider;
       final phone = context.authProvider.authPhone;
+      final taxi = context.read<TaxiProvider>();
 
       // التوجيه الفوري عند فتح التطبيق من إشعار
       final pendingTab = shell.takePendingDriverTab();
@@ -81,20 +145,45 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
         _currentIndex = pendingTab;
       }
       final pendingOrderId = shell.takePendingOrderId('driver');
+      final openedFromTaxiNotification = (pendingOrderId != null &&
+              pendingOrderId.isNotEmpty) ||
+          TaxiRequestCoordinator.hasPendingPresent ||
+          TaxiRequestCoordinator.isPresenting;
+
       if (pendingOrderId != null && pendingOrderId.isNotEmpty) {
-        unawaited(context.read<TaxiProvider>().fetchIncomingRequests());
-        unawaited(context.courierProvider.refreshCourierOrders());
+        // اعرض فوراً من القائمة المحلية إن وُجد، ثم أكمل من الشبكة.
+        unawaited(_openPendingIncomingRequest(pendingOrderId));
       }
+
+      // أي طلب معلّق من الإشعار بانتظار جاهزية الـ Navigator.
+      TaxiRequestCoordinator.flushPendingPresent(force: true);
+      // شبكة أمان ثانية بعد إطار إضافي إن تأخر Navigator.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        TaxiRequestCoordinator.flushPendingPresent(force: true);
+      });
 
       if (phone != null && phone.isNotEmpty) {
         unawaited(_ensurePushBinding(phone));
         _initDriverLocation(phone);
-        _startDriverLocationUpdates();
+        // موقع الكابتن عبر DriverPresenceService فقط (عند «متصل») — بدون مؤقت 5 ثوانٍ احتياطي.
         // استطلاع دوري للرحلة النشطة (احتياطي قوي إذا انقطع Realtime)
-        context.read<TaxiProvider>().startPolling(isDriver: true, phone: phone);
-        context.read<TaxiProvider>().loadDriverHistory();
-        unawaited(context.courierProvider.refreshCourierOrders());
-        unawaited(_checkBazaarDesignation());
+        taxi.startPolling(isDriver: true, phone: phone);
+
+        void startHeavyPrefetch() {
+          if (!mounted) return;
+          unawaited(_prefetchDriverWorkspace(phone));
+          unawaited(_checkBazaarDesignation());
+          unawaited(context.courierProvider.refreshCourierOrders());
+        }
+
+        // عند الفتح من إشعار تكسي: أخّر التحميل الثقيل حتى لا يؤخر ظهور الطلب.
+        if (openedFromTaxiNotification) {
+          Future<void>.delayed(const Duration(seconds: 2), startHeavyPrefetch);
+        } else {
+          startHeavyPrefetch();
+        }
+
         AppRealtimeService.instance.connectCourier(
           phone: phone,
           onPoolEvent: (_) {
@@ -129,7 +218,8 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
       if (!mounted) return;
       setState(() {
         _isDesignatedBazaar = ok;
-        if (!_isDesignatedBazaar && _currentIndex >= _screens.length) {
+        _screens = _buildScreens(ok);
+        if (_currentIndex >= _screens.length) {
           _currentIndex = 0;
         }
       });
@@ -191,14 +281,27 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
     if (!mounted) return;
     TaxiSocketService.instance.connectDriver(
       taxiType: taxiType,
+      driverPhone: context.authProvider.authPhone,
       onPoolNew: (data) {
         if (!mounted) return;
         final taxiProvider = context.read<TaxiProvider>();
+        final active = taxiProvider.currentRequest;
+        final busyOnTrip = active != null &&
+            active.id.isNotEmpty &&
+            !active.isCompleted &&
+            !active.isCancelled;
+        if (busyOnTrip) return;
         final request = TaxiRequest.fromMap(data);
+        if (request.isBazaarDelivery && !_isDesignatedBazaar) return;
+        final myPhone = context.authProvider.authPhone;
+        if (request.isHiddenByEconomicPriorityFor(myPhone)) return;
         if (request.id.isNotEmpty) {
-          taxiProvider.injectIncomingRequest(request);
-          TaxiRequestCoordinator.presentRequest(request);
+          final accepted = taxiProvider.injectIncomingRequest(request);
+          if (accepted) {
+            TaxiRequestCoordinator.presentRequest(request, force: true);
+          }
         }
+        // مزامنة خلفية فقط — العرض الفوري تم عبر inject أعلاه.
         unawaited(taxiProvider.fetchIncomingRequests());
       },
       onCancelled: (data) {
@@ -217,80 +320,9 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
     );
   }
 
-  void _startDriverLocationUpdates() {
-    _locationTimer?.cancel();
-    if (DriverPresenceService.instance.isRunning) return;
-
-    _locationTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
-      if (!mounted) return;
-      try {
-        LocationPermission permission = await Geolocator.checkPermission();
-        if (permission == LocationPermission.denied ||
-            permission == LocationPermission.deniedForever) {
-          return;
-        }
-
-        final pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.high,
-            distanceFilter: 10,
-          ),
-        ).timeout(const Duration(seconds: 8));
-
-        if (!mounted) return;
-        final taxi = context.read<TaxiProvider>();
-        final activeTrip = taxi.currentRequest;
-        final hasActiveTrip = activeTrip != null &&
-            activeTrip.id.isNotEmpty &&
-            !activeTrip.isCompleted &&
-            !activeTrip.isCancelled;
-
-        if (hasActiveTrip) {
-          await taxi.updateDriverTripLocation(
-            requestId: activeTrip.id,
-            lat: pos.latitude,
-            lng: pos.longitude,
-          );
-        }
-
-        if (!mounted) return;
-        final driver = context.read<DriverService>();
-        final profile =
-            Map<String, dynamic>.from(driver.driverProfile ?? {});
-        final taxiType = DriverProfileFields.taxiTypeOrDefault(profile);
-        await TaxiApiService.updateDriverPresenceLocation(
-          lat: pos.latitude,
-          lng: pos.longitude,
-          taxiType: taxiType,
-        );
-        profile['latitude'] = pos.latitude;
-        profile['longitude'] = pos.longitude;
-        profile['lat'] = pos.latitude;
-        profile['lng'] = pos.longitude;
-
-        if (!mounted) return;
-        taxi.updateIncomingPollLocation(
-          lat: pos.latitude,
-          lng: pos.longitude,
-        );
-
-        final phone = context.authProvider.authPhone;
-        if (phone != null && phone.isNotEmpty && !taxi.isOnline) {
-          await DriverReadiness.syncDriverOnlineFromReadiness(
-            driver: driver,
-            taxiProvider: taxi,
-            phone: phone,
-            captureLocationIfMissing: false,
-          );
-        }
-      } catch (_) {}
-    });
-  }
-
   @override
   void dispose() {
-    _locationTimer?.cancel();
-    // لا نوقف DriverPresenceService — يبقى السائق متصلاً بالخلفية.
+    // موقع الكابتن يبقى عبر DriverPresenceService عند الاتصال — لا مؤقت موقع هنا.
     context.read<TaxiProvider>().stopPolling();
     disposeRealtime();
     super.dispose();
@@ -301,6 +333,13 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
     _resolvePendingNavigation();
     final isDark = Theme.of(context).brightness == Brightness.dark;
     const accentColor = AppColors.accent;
+    final taxi = context.watch<TaxiProvider>();
+    final frozen = taxi.isDriverPenaltyFrozen;
+    final remainingMinutes = (() {
+      final raw = taxi.driverPenaltyStatus?['remainingMs'];
+      final ms = raw is num ? raw.toInt() : int.tryParse('$raw') ?? 0;
+      return (ms / 60000).ceil().clamp(1, 999);
+    })();
 
     return RoleNotificationPoller(
       role: 'driver',
@@ -308,6 +347,7 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
         await Future.wait([
           context.taxiProvider.refreshDriverTaxiRequests(),
           context.courierProvider.refreshCourierOrders(),
+          context.taxiProvider.refreshDriverPenaltyStatus(),
         ]);
       },
       pollBanners: (context) => context.taxiProvider.pollTaxiBanners(),
@@ -318,8 +358,40 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
           bottom: false,
           child: Column(
             children: [
+              if (frozen)
+                Material(
+                  color: const Color(0xFFB91C1C),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.block_rounded, color: Colors.white, size: 22),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'حسابك محظور مؤقتاً بسبب عقوبات الإلغاء.\n'
+                            'يمكنك استقبال الطلبات بعد حوالي $remainingMinutes دقيقة.',
+                            style: const TextStyle(
+                              fontFamily: 'Cairo',
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               const DriverReadinessBanner(),
-              Expanded(child: _screens[_currentIndex]),
+              Expanded(
+                // IndexedStack يُبقي كل التبويبات حيّة — لا إعادة تحميل عند التنقّل.
+                child: IndexedStack(
+                  index: _currentIndex.clamp(0, _screens.length - 1),
+                  children: _screens,
+                ),
+              ),
             ],
           ),
         ),
@@ -381,9 +453,10 @@ class _DriverShellState extends State<DriverShell> with RealtimeSubscriptionMixi
         setState(() => _currentIndex = pendingTab);
         final pendingOrderId = shell.takePendingOrderId('driver');
         if (pendingOrderId != null && pendingOrderId.isNotEmpty) {
-          unawaited(context.read<TaxiProvider>().fetchIncomingRequests());
+          unawaited(_openPendingIncomingRequest(pendingOrderId));
           unawaited(context.courierProvider.refreshCourierOrders());
         }
+        TaxiRequestCoordinator.flushPendingPresent(force: true);
       });
     }
   }

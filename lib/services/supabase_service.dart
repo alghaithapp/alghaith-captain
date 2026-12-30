@@ -257,6 +257,14 @@ class SupabaseService {
   ) =>
       _db.saveMerchantProfile(phone, profile);
 
+  static Future<List<Map<String, dynamic>>> getCourierMerchantLinks() =>
+      _db.getCourierMerchantLinks();
+
+  static Future<Map<String, dynamic>> requestCourierMerchantLink(
+    Map<String, dynamic> body,
+  ) =>
+      _db.requestCourierMerchantLink(body);
+
   static Future<void> saveDriverProfile(
     String phone,
     Map<String, dynamic> profile,
@@ -556,6 +564,7 @@ class SupabaseService {
     required String statusKey,
     required String statusAr,
     required String statusEn,
+    int? collectedFare,
   }) =>
       _db.updateTaxiRequestStatus(
         phone,
@@ -563,5 +572,6 @@ class SupabaseService {
         statusKey: statusKey,
         statusAr: statusAr,
         statusEn: statusEn,
+        collectedFare: collectedFare,
       );
 }

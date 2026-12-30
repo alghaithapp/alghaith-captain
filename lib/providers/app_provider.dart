@@ -213,8 +213,6 @@ class AppProvider extends ChangeNotifier {
     });
     delivery.setOnRefreshDriverProfile(() => driver.reconcileWithServerProfile());
 
-    driver.requestSessionBackup = auth.persistSessionBackup;
-
     // Admin → restore remote session & taxi refresh
     admin.setOnRestoreRemoteSession((phone) async {
       await auth.setPhoneSession(phone, sessionToken: auth.sessionToken);
@@ -306,7 +304,7 @@ class AppProvider extends ChangeNotifier {
     if (phone == null) return;
 
     // إن كان الملف مكتملاً/معتمداً لا حاجة لإعادة الجلب فوراً.
-    if (driver.isDriverRegisteredForSession) return;
+    if (driver.hasDriverProfile) return;
 
     try {
       final snapshot =
@@ -314,7 +312,7 @@ class AppProvider extends ChangeNotifier {
       final local = snapshot?.driverProfile;
       if (local != null && local.isNotEmpty) {
         driver.loadProfileFromRemoteState({'driverProfile': local});
-        if (driver.isDriverRegisteredForSession) return;
+        if (driver.hasDriverProfile) return;
       }
     } catch (error) {
       debugPrint('ENSURE_DRIVER_LOCAL_ERROR: $error');

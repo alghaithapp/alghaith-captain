@@ -12,6 +12,7 @@ import '../services/taxi_places_service.dart';
 import '../utils/taxi_distance_calculator.dart';
 import '../utils/taxi_fare_calculator.dart';
 import '../utils/taxi_stop_wait_options.dart';
+import '../utils/taxi_type_availability.dart';
 
 /// نتيجة تطبيق اقتراح — للشاشة لتنفيذ حركة الخريطة.
 class TaxiSuggestionApplyResult {
@@ -38,6 +39,11 @@ class TaxiTripDraftController extends ChangeNotifier {
   final pickupController = TextEditingController();
   final dropoffController = TextEditingController();
 
+  /// آخر نص مطابق للإحداثيات الحالية لكل حقل — لتحديد التعديل اليدوي
+  /// الذي يجب أن يمسح الإحداثيات/المسافة (بدل عرض مسافة قديمة مضللة).
+  String? _appliedPickupText;
+  String? _appliedDropoffText;
+
   LatLng? pickupCoord;
   LatLng? dropoffCoord;
   List<LatLng>? routePoints;
@@ -49,6 +55,7 @@ class TaxiTripDraftController extends ChangeNotifier {
   int fareTuktuk = 0;
   int fareWazz = 0;
   int fareEconomic = 0;
+  int fareStarx11 = 0;
   int _fareEstimateToken = 0;
 
   TaxiType selectedTaxiType = TaxiType.economic;
@@ -137,6 +144,8 @@ class TaxiTripDraftController extends ChangeNotifier {
         return fareWazz;
       case TaxiType.economic:
         return fareEconomic;
+      case TaxiType.starx11:
+        return fareStarx11;
     }
   }
 
@@ -172,6 +181,8 @@ class TaxiTripDraftController extends ChangeNotifier {
     pickupController.clear();
     dropoffController.clear();
     _ignoreTextEvents = false;
+    _appliedPickupText = null;
+    _appliedDropoffText = null;
     for (final stop in stops) {
       stop.dispose();
     }
@@ -188,6 +199,7 @@ class TaxiTripDraftController extends ChangeNotifier {
     fareTuktuk = 0;
     fareWazz = 0;
     fareEconomic = 0;
+    fareStarx11 = 0;
     selectedTaxiType = TaxiType.economic;
     isRoundTrip = false;
     isOpenTrip = false;
@@ -203,8 +215,16 @@ class TaxiTripDraftController extends ChangeNotifier {
   }
 
   void setSelectedTaxiType(TaxiType type) {
-    // حالياً التكسي الاقتصادي هو الوحيد الفعّال — تكتك وواز غير متاحين.
-    selectedTaxiType = TaxiType.economic;
+    if (!TaxiTypeAvailability.isCustomerSelectable(type)) {
+      selectedTaxiType = TaxiType.economic;
+    } else if (type == TaxiType.tuktuk || type == TaxiType.wazz) {
+      selectedTaxiType = TaxiType.economic;
+    } else if (isEconomicOnlyTrip &&
+        !TaxiFareCalculator.isAllowedOnLongDistance(type)) {
+      selectedTaxiType = TaxiType.economic;
+    } else {
+      selectedTaxiType = type;
+    }
     notifyListeners();
   }
 
@@ -245,6 +265,7 @@ class TaxiTripDraftController extends ChangeNotifier {
       fareEconomic = openTripBaseFare;
       fareTuktuk = 0;
       fareWazz = 0;
+      fareStarx11 = 0;
       showCarSelection = false;
     } else {
       if (pickupCoord != null && dropoffCoord != null) {
@@ -284,6 +305,11 @@ class TaxiTripDraftController extends ChangeNotifier {
       selection: TextSelection.collapsed(offset: address.length),
     );
     _ignoreTextEvents = false;
+    if (isPickup) {
+      _appliedPickupText = address;
+    } else {
+      _appliedDropoffText = address;
+    }
   }
 
   void _cancelSuggestionSearch() {
@@ -300,6 +326,27 @@ class TaxiTripDraftController extends ChangeNotifier {
     final query = controller.text.trim();
     isPickupField = isPickup;
     _searchDebounce?.cancel();
+
+    // التعديل اليدوي: إن تغيّر النص عن النص المطابق للإحداثيات الحالية،
+    // نمسح إحداثيات ذلك الحقل والمسار حتى لا تُعرض مسافة قديمة مضللة.
+    final appliedText = isPickup ? _appliedPickupText : _appliedDropoffText;
+    if (query.isNotEmpty &&
+        appliedText != null &&
+        appliedText.isNotEmpty &&
+        appliedText != query) {
+      if (isPickup) {
+        if (pickupCoord != null) {
+          pickupCoord = null;
+          _clearRouteState();
+        }
+      } else {
+        if (dropoffCoord != null) {
+          dropoffCoord = null;
+          _clearRouteState();
+        }
+      }
+      notifyListeners();
+    }
 
     if (query.isEmpty) {
       var changed = suggestions.isNotEmpty;
@@ -356,6 +403,7 @@ class TaxiTripDraftController extends ChangeNotifier {
     dropoffController.clear();
     _ignoreTextEvents = false;
     dropoffCoord = null;
+    _appliedDropoffText = null;
     _clearRouteState();
     notifyListeners();
   }
@@ -367,6 +415,7 @@ class TaxiTripDraftController extends ChangeNotifier {
     pickupController.clear();
     _ignoreTextEvents = false;
     pickupCoord = null;
+    _appliedPickupText = null;
     _clearRouteState();
     notifyListeners();
   }
@@ -383,6 +432,7 @@ class TaxiTripDraftController extends ChangeNotifier {
     isSearching = true;
     notifyListeners();
 
+    // نقطة المرجع للمسافة: من الانطلاق عند اختيار الوجهة، وإلا موقع الانطلاق الحالي.
     final bias = pickupCoord;
     final results = await TaxiPlaceSearchService.search(
       query: trimmed,
@@ -625,13 +675,14 @@ class TaxiTripDraftController extends ChangeNotifier {
     notifyListeners();
     ensureDistanceReady();
     final distance = distanceKm;
-    if (distance <= 0) {
+    if (!TaxiDistanceCalculator.isValidTripDistance(distance)) {
       _isCalculatingFares = false;
       notifyListeners();
       return;
     }
 
-    if (isEconomicOnlyTrip && selectedTaxiType != TaxiType.economic) {
+    if (isEconomicOnlyTrip &&
+        !TaxiFareCalculator.isAllowedOnLongDistance(selectedTaxiType)) {
       selectedTaxiType = TaxiType.economic;
     }
 
@@ -650,18 +701,6 @@ class TaxiTripDraftController extends ChangeNotifier {
       dropoffLng: dropoff?.longitude,
     );
 
-    final localTuktuk = TaxiFareCalculator.fareForTypeWithRoundTrip(
-          distance,
-          TaxiType.tuktuk,
-          roundTrip,
-        ) +
-        stopFee;
-    final localWazz = TaxiFareCalculator.fareForTypeWithRoundTrip(
-          distance,
-          TaxiType.wazz,
-          roundTrip,
-        ) +
-        stopFee;
     final localEconomic = TaxiFareCalculator.fareForTypeWithRoundTrip(
           distance,
           TaxiType.economic,
@@ -669,11 +708,19 @@ class TaxiTripDraftController extends ChangeNotifier {
           interGovernorate: interGov,
         ) +
         stopFee;
+    final localStarx11 = TaxiFareCalculator.fareForTypeWithRoundTrip(
+          distance,
+          TaxiType.starx11,
+          roundTrip,
+          interGovernorate: interGov,
+        ) +
+        stopFee;
 
     if (token != _fareEstimateToken) return;
-    fareTuktuk = localTuktuk;
-    fareWazz = localWazz;
+    fareTuktuk = 0;
+    fareWazz = 0;
     fareEconomic = localEconomic;
+    fareStarx11 = localStarx11;
     notifyListeners();
 
     try {
@@ -688,14 +735,15 @@ class TaxiTripDraftController extends ChangeNotifier {
         dropoffLng: dropoff?.longitude,
       );
       if (token != _fareEstimateToken || fares.isEmpty) return;
-      if (fares.containsKey('tuktuk')) {
-        fareTuktuk = (fares['tuktuk'] ?? 0) + stopFee;
-      }
-      if (fares.containsKey('wazz')) {
-        fareWazz = (fares['wazz'] ?? 0) + stopFee;
-      }
       if (fares.containsKey('economic')) {
         fareEconomic = (fares['economic'] ?? 0) + stopFee;
+      }
+      if (fares.containsKey('starx11')) {
+        fareStarx11 = (fares['starx11'] ?? 0) + stopFee;
+      } else if (fares.containsKey('economic')) {
+        fareStarx11 =
+            TaxiFareCalculator.applyStarx11Markup(fares['economic'] ?? 0) +
+                stopFee;
       }
       notifyListeners();
     } catch (_) {
@@ -739,15 +787,21 @@ class TaxiTripDraftController extends ChangeNotifier {
         await fetchRoute(pickup, dropoff);
       }
       ensureDistanceReady();
-      if (distanceKm <= 0) {
-        return 'تعذّر حساب مسافة الرحلة. أعد تحديد المواقع.';
+      if (!TaxiDistanceCalculator.isValidTripDistance(distanceKm)) {
+        return TaxiDistanceCalculator.tooShortDistanceMessage(
+          distanceKm: distanceKm,
+        );
       }
     }
-    // التكسي الاقتصادي هو الوحيد الفعّال حالياً.
-    selectedTaxiType = TaxiType.economic;
     if (isOpenTrip) {
+      selectedTaxiType = TaxiType.economic;
       fareEconomic = openTripBaseFare;
     } else {
+      if (selectedTaxiType == TaxiType.tuktuk ||
+          selectedTaxiType == TaxiType.wazz ||
+          !TaxiTypeAvailability.isCustomerSelectable(selectedTaxiType)) {
+        selectedTaxiType = TaxiType.economic;
+      }
       await calculateFares();
     }
     if (selectedFare <= 0) {
@@ -774,10 +828,17 @@ class TaxiTripDraftController extends ChangeNotifier {
       return 'يرجى تحديد موقعي الانطلاق والوصول على الخريطة.';
     }
     ensureDistanceReady();
-    if (isEconomicOnlyTrip && selectedTaxiType != TaxiType.economic) {
+    if (isEconomicOnlyTrip &&
+        !TaxiFareCalculator.isAllowedOnLongDistance(selectedTaxiType)) {
       selectedTaxiType = TaxiType.economic;
     }
-    if (distanceKm <= 0 || selectedFare <= 0) {
+    if (!TaxiDistanceCalculator.isValidTripDistance(distanceKm) ||
+        selectedFare <= 0) {
+      if (!TaxiDistanceCalculator.isValidTripDistance(distanceKm)) {
+        return TaxiDistanceCalculator.tooShortDistanceMessage(
+          distanceKm: distanceKm,
+        );
+      }
       return 'تعذّر تأكيد الأجرة. أعد حساب الرحلة.';
     }
     if (TaxiStopWaitOptions.optionForMinutes(stopWaitMinutes) != null &&

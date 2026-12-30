@@ -132,7 +132,39 @@ String merchantChatLabelFromProfile(Map<String, dynamic> profile) {
   if (merchantIsPharmacySubCategory(sub)) {
     return merchantChatLabelAr('pharmacy');
   }
+  if (merchantIsLabSubCategory(sub)) {
+    return 'تواصل مع المختبر';
+  }
+  if (merchantIsDoctorSubCategory(sub)) {
+    return 'مراسلة العيادة';
+  }
+  if (merchantIsSalonSubCategory(sub)) {
+    return 'مراسلة الصالون';
+  }
+  if (normalizeMerchantServiceId(serviceId) == 'beauty') {
+    return 'مراسلة مزود الخدمة';
+  }
   return merchantChatLabelAr(serviceId);
+}
+
+/// خدمات تواصل فقط — لا تعرض حقل رسوم التوصيل/الخدمة في التسجيل.
+bool merchantServiceHidesDeliveryFee(
+  String serviceId, [
+  String? subCategory,
+]) {
+  switch (normalizeMerchantServiceId(serviceId)) {
+    case 'professionals':
+    case 'restaurant':
+    case 'tourism':
+    case 'real_estate':
+    case 'cars':
+    case 'cars_request':
+      return true;
+    case 'beauty':
+      return true;
+    default:
+      return false;
+  }
 }
 
 /// Maps marketplace / profile ids to the label set used in merchant UI.
@@ -146,6 +178,30 @@ String normalizeMerchantServiceId(String serviceId) {
     default:
       return id;
   }
+}
+
+/// خدمات تُدار من حساب الزبون فقط — لا تظهر في واجهة التاجر.
+const Set<String> kMerchantHiddenServiceIds = {
+  'real_estate',
+  'used',
+  'offers',
+  'professionals',
+  'restaurant',
+  'pharmacy',
+};
+
+bool isMerchantHiddenServiceId(String? serviceId) {
+  if (serviceId == null) return false;
+  final id = serviceId.trim();
+  if (id.isEmpty) return false;
+  return kMerchantHiddenServiceIds.contains(normalizeMerchantServiceId(id));
+}
+
+List<String> filterMerchantAccountServiceIds(Iterable<String> ids) {
+  return ids
+      .map((id) => id.trim())
+      .where((id) => id.isNotEmpty && !isMerchantHiddenServiceId(id))
+      .toList();
 }
 
 /// أنشطة تمر عبر سلة طلبات (مطاعم، تسوق، بازار ومطاعم الغيث فقط).
@@ -164,13 +220,173 @@ bool merchantIsPharmacySubCategory(String? subCategory) {
   return (subCategory ?? '').trim() == 'صيدلية';
 }
 
+bool merchantIsLabSubCategory(String? subCategory) {
+  return (subCategory ?? '').trim() == 'مختبرات طبية';
+}
+
+bool merchantIsPharmacyLikeSubCategory(String? subCategory) {
+  return merchantIsPharmacySubCategory(subCategory) ||
+      merchantIsLabSubCategory(subCategory);
+}
+
+bool merchantIsDoctorSubCategory(String? subCategory) {
+  return (subCategory ?? '').trim() == 'أطباء وعيادات';
+}
+
+bool merchantIsSalonSubCategory(String? subCategory) {
+  final sub = (subCategory ?? '').trim();
+  return sub == 'صالون رجالي' || sub == 'صالون نسائي';
+}
+
 MerchantServiceLabels merchantServiceLabelsForStore(
   String serviceId, [
   String? subCategory,
 ]) {
-  if (normalizeMerchantServiceId(serviceId) == 'beauty' &&
-      merchantIsPharmacySubCategory(subCategory)) {
-    return merchantServiceLabels('pharmacy');
+  final normalized = normalizeMerchantServiceId(serviceId);
+  if (normalized == 'beauty') {
+    if (merchantIsPharmacySubCategory(subCategory)) {
+      return merchantServiceLabels('pharmacy');
+    }
+    if (merchantIsLabSubCategory(subCategory)) {
+      return merchantServiceLabels('lab');
+    }
+    if (merchantIsDoctorSubCategory(subCategory)) {
+      return const MerchantServiceLabels(
+        storeLabelAr: 'عيادة',
+        storeLabelEn: 'Clinic',
+        accountTitleAr: 'حساب الطبيب',
+        accountTitleEn: 'Doctor Account',
+        dashboardGreetingAr: 'عيادتك على الغيث',
+        dashboardGreetingEn: 'Your clinic on Al-Ghaith',
+        dashboardIntroAr:
+            'حساب تواصل فقط — الزبائن يتواصلون مع العيادة عبر الهاتف أو واتساب.',
+        dashboardIntroEn:
+            'Contact-only account — customers reach the clinic by phone or WhatsApp.',
+        productsTitleAr: 'التواصل',
+        productsTitleEn: 'Contact',
+        addItemAr: 'تواصل',
+        addItemEn: 'Contact',
+        editItemAr: 'تعديل بيانات التواصل',
+        editItemEn: 'Edit contact details',
+        itemSingularAr: 'استفسار',
+        itemSingularEn: 'Inquiry',
+        itemPluralAr: 'استفسارات',
+        itemPluralEn: 'Inquiries',
+        actionLabelAr: 'تواصل',
+        actionLabelEn: 'Contact',
+        searchPlaceholderAr: 'ابحث في العيادة',
+        searchPlaceholderEn: 'Search clinic',
+        storeSettingsTitleAr: 'إعدادات العيادة',
+        storeSettingsTitleEn: 'Clinic Settings',
+        storeNameLabelAr: 'اسم الطبيب',
+        storeNameLabelEn: 'Doctor name',
+        descriptionLabelAr: 'وصف العيادة',
+        descriptionLabelEn: 'Clinic description',
+        coverLabelAr: 'صورة واجهة العيادة',
+        coverLabelEn: 'Clinic cover',
+        logoLabelAr: 'صورة الطبيب',
+        logoLabelEn: 'Doctor photo',
+        workingHoursLabelAr: 'أوقات الدوام',
+        workingHoursLabelEn: 'Working hours',
+        deliveryAreasLabelAr: 'مناطق الخدمة',
+        deliveryAreasLabelEn: 'Service areas',
+        deliveryFeeLabelAr: 'رسوم الخدمة',
+        deliveryFeeLabelEn: 'Service fee',
+        businessDescriptionAr: 'أطباء وعيادات',
+        businessDescriptionEn: 'Doctors & Clinics',
+      );
+    }
+    if (merchantIsSalonSubCategory(subCategory)) {
+      final isWomen = (subCategory ?? '').trim() == 'صالون نسائي';
+      return MerchantServiceLabels(
+        storeLabelAr: 'صالون',
+        storeLabelEn: 'Salon',
+        accountTitleAr: isWomen ? 'حساب الصالون النسائي' : 'حساب الصالون الرجالي',
+        accountTitleEn: 'Salon Account',
+        dashboardGreetingAr: 'صالونك على الغيث',
+        dashboardGreetingEn: 'Your salon on Al-Ghaith',
+        dashboardIntroAr:
+            'حساب تواصل فقط — الزبائن يتواصلون مع الصالون عبر الهاتف أو واتساب.',
+        dashboardIntroEn:
+            'Contact-only account — customers reach the salon by phone or WhatsApp.',
+        productsTitleAr: 'التواصل',
+        productsTitleEn: 'Contact',
+        addItemAr: 'تواصل',
+        addItemEn: 'Contact',
+        editItemAr: 'تعديل بيانات التواصل',
+        editItemEn: 'Edit contact details',
+        itemSingularAr: 'استفسار',
+        itemSingularEn: 'Inquiry',
+        itemPluralAr: 'استفسارات',
+        itemPluralEn: 'Inquiries',
+        actionLabelAr: 'تواصل',
+        actionLabelEn: 'Contact',
+        searchPlaceholderAr: 'ابحث في الصالون',
+        searchPlaceholderEn: 'Search salon',
+        storeSettingsTitleAr: 'إعدادات الصالون',
+        storeSettingsTitleEn: 'Salon Settings',
+        storeNameLabelAr: 'اسم الصالون',
+        storeNameLabelEn: 'Salon name',
+        descriptionLabelAr: 'وصف الصالون',
+        descriptionLabelEn: 'Salon description',
+        coverLabelAr: 'صورة غلاف الصالون',
+        coverLabelEn: 'Salon cover',
+        logoLabelAr: 'شعار الصالون',
+        logoLabelEn: 'Salon logo',
+        workingHoursLabelAr: 'أوقات العمل',
+        workingHoursLabelEn: 'Working hours',
+        deliveryAreasLabelAr: 'مناطق الخدمة',
+        deliveryAreasLabelEn: 'Service areas',
+        deliveryFeeLabelAr: 'رسوم الخدمة',
+        deliveryFeeLabelEn: 'Service fee',
+        businessDescriptionAr: isWomen ? 'صالون نسائي' : 'صالون رجالي',
+        businessDescriptionEn: isWomen ? 'Women salon' : 'Men salon',
+      );
+    }
+    return const MerchantServiceLabels(
+      storeLabelAr: 'نشاط',
+      storeLabelEn: 'Activity',
+      accountTitleAr: 'حساب الصحة والجمال',
+      accountTitleEn: 'Health & Beauty Account',
+      dashboardGreetingAr: 'نشاطك في الصحة والجمال',
+      dashboardGreetingEn: 'Your health & beauty activity',
+      dashboardIntroAr:
+          'اختر تخصصك (صالون، عيادة، أو صيدلية) ثم أكمل بيانات نشاطك.',
+      dashboardIntroEn:
+          'Pick salon, clinic, or pharmacy then complete your profile.',
+      productsTitleAr: 'التواصل',
+      productsTitleEn: 'Contact',
+      addItemAr: 'تواصل',
+      addItemEn: 'Contact',
+      editItemAr: 'تعديل بيانات التواصل',
+      editItemEn: 'Edit contact details',
+      itemSingularAr: 'استفسار',
+      itemSingularEn: 'Inquiry',
+      itemPluralAr: 'استفسارات',
+      itemPluralEn: 'Inquiries',
+      actionLabelAr: 'تواصل',
+      actionLabelEn: 'Contact',
+      searchPlaceholderAr: 'ابحث في النشاط',
+      searchPlaceholderEn: 'Search activity',
+      storeSettingsTitleAr: 'إعدادات النشاط',
+      storeSettingsTitleEn: 'Activity Settings',
+      storeNameLabelAr: 'اسم النشاط',
+      storeNameLabelEn: 'Activity name',
+      descriptionLabelAr: 'الوصف',
+      descriptionLabelEn: 'Description',
+      coverLabelAr: 'صورة الغلاف',
+      coverLabelEn: 'Cover image',
+      logoLabelAr: 'الشعار',
+      logoLabelEn: 'Logo',
+      workingHoursLabelAr: 'أوقات العمل',
+      workingHoursLabelEn: 'Working hours',
+      deliveryAreasLabelAr: 'مناطق الخدمة',
+      deliveryAreasLabelEn: 'Service areas',
+      deliveryFeeLabelAr: 'رسوم الخدمة',
+      deliveryFeeLabelEn: 'Service fee',
+      businessDescriptionAr: 'صحة وجمال',
+      businessDescriptionEn: 'Health & beauty',
+    );
   }
   return merchantServiceLabels(serviceId);
 }
@@ -399,46 +615,47 @@ MerchantServiceLabels merchantServiceLabels(String categoryId) {
       );
     case 'beauty':
       return const MerchantServiceLabels(
-        storeLabelAr: 'متجر',
-        storeLabelEn: 'Store',
+        storeLabelAr: 'نشاط',
+        storeLabelEn: 'Activity',
         accountTitleAr: 'حساب الصحة والجمال',
-        accountTitleEn: 'Beauty Account',
-        dashboardGreetingAr: 'متجرك في قسم الصحة والجمال',
-        dashboardGreetingEn: 'Your health & beauty store',
-        dashboardIntroAr: 'أدر منتجاتك وخدماتك وطلبات الزبائن بسهولة.',
-        dashboardIntroEn: 'Manage products, services and customer orders.',
-        productsTitleAr: 'المنتجات',
-        productsTitleEn: 'Products',
-        addItemAr: 'إضافة إعلان',
-        addItemEn: 'Add Advertisement',
-        editItemAr: 'تعديل إعلان',
-        editItemEn: 'Edit Product',
-        itemSingularAr: 'منتج',
-        itemSingularEn: 'Product',
-        itemPluralAr: 'منتجات',
-        itemPluralEn: 'Products',
+        accountTitleEn: 'Health & Beauty Account',
+        dashboardGreetingAr: 'نشاطك في الصحة والجمال',
+        dashboardGreetingEn: 'Your health & beauty activity',
+        dashboardIntroAr: 'اختر تخصصك (صالون، عيادة، أو صيدلية) ثم أكمل بيانات نشاطك.',
+        dashboardIntroEn:
+            'Pick salon, clinic, or pharmacy then complete your profile.',
+        productsTitleAr: 'التواصل',
+        productsTitleEn: 'Contact',
+        addItemAr: 'تواصل',
+        addItemEn: 'Contact',
+        editItemAr: 'تعديل بيانات التواصل',
+        editItemEn: 'Edit contact details',
+        itemSingularAr: 'استفسار',
+        itemSingularEn: 'Inquiry',
+        itemPluralAr: 'استفسارات',
+        itemPluralEn: 'Inquiries',
         actionLabelAr: 'تواصل',
         actionLabelEn: 'Contact',
-        searchPlaceholderAr: 'ابحث عن منتج',
-        searchPlaceholderEn: 'Search product',
-        storeSettingsTitleAr: 'إعدادات المتجر',
-        storeSettingsTitleEn: 'Store Settings',
-        storeNameLabelAr: 'اسم المتجر',
-        storeNameLabelEn: 'Store name',
-        descriptionLabelAr: 'وصف المتجر',
-        descriptionLabelEn: 'Store description',
-        coverLabelAr: 'صورة المتجر',
-        coverLabelEn: 'Store cover',
-        logoLabelAr: 'شعار المتجر',
-        logoLabelEn: 'Store logo',
+        searchPlaceholderAr: 'ابحث في النشاط',
+        searchPlaceholderEn: 'Search activity',
+        storeSettingsTitleAr: 'إعدادات النشاط',
+        storeSettingsTitleEn: 'Activity Settings',
+        storeNameLabelAr: 'اسم النشاط',
+        storeNameLabelEn: 'Activity name',
+        descriptionLabelAr: 'الوصف',
+        descriptionLabelEn: 'Description',
+        coverLabelAr: 'صورة الغلاف',
+        coverLabelEn: 'Cover image',
+        logoLabelAr: 'الشعار',
+        logoLabelEn: 'Logo',
         workingHoursLabelAr: 'أوقات العمل',
         workingHoursLabelEn: 'Working hours',
         deliveryAreasLabelAr: 'مناطق الخدمة',
         deliveryAreasLabelEn: 'Service areas',
-        deliveryFeeLabelAr: 'رسوم التوصيل',
-        deliveryFeeLabelEn: 'Delivery fee',
+        deliveryFeeLabelAr: 'رسوم الخدمة',
+        deliveryFeeLabelEn: 'Service fee',
         businessDescriptionAr: 'صحة وجمال',
-        businessDescriptionEn: 'Beauty',
+        businessDescriptionEn: 'Health & beauty',
       );
     case 'tourism':
       return const MerchantServiceLabels(
@@ -527,6 +744,51 @@ MerchantServiceLabels merchantServiceLabels(String categoryId) {
         deliveryFeeLabelEn: 'Delivery fee',
         businessDescriptionAr: 'صيدلية',
         businessDescriptionEn: 'Pharmacy',
+      );
+    case 'lab':
+      return const MerchantServiceLabels(
+        storeLabelAr: 'مختبر طبي',
+        storeLabelEn: 'Medical Lab',
+        accountTitleAr: 'حساب المختبر',
+        accountTitleEn: 'Lab Account',
+        dashboardGreetingAr: 'هذه لوحة المختبر الطبي على الغيث',
+        dashboardGreetingEn: 'Your medical lab dashboard on Al-Ghaith',
+        dashboardIntroAr:
+            'حساب تواصل فقط — الزبائن يتواصلون مع المختبر عبر المحادثة أو واتساب، بدون سلة أو طلبات داخل التطبيق.',
+        dashboardIntroEn:
+            'Contact-only account — customers reach the lab by chat or WhatsApp, with no in-app cart or orders.',
+        productsTitleAr: 'التواصل',
+        productsTitleEn: 'Contact',
+        addItemAr: 'تواصل',
+        addItemEn: 'Contact',
+        editItemAr: 'تعديل بيانات التواصل',
+        editItemEn: 'Edit contact details',
+        itemSingularAr: 'استفسار',
+        itemSingularEn: 'Inquiry',
+        itemPluralAr: 'استفسارات',
+        itemPluralEn: 'Inquiries',
+        actionLabelAr: 'تواصل',
+        actionLabelEn: 'Contact',
+        searchPlaceholderAr: 'ابحث في المختبر',
+        searchPlaceholderEn: 'Search lab',
+        storeSettingsTitleAr: 'إعدادات المختبر',
+        storeSettingsTitleEn: 'Lab Settings',
+        storeNameLabelAr: 'اسم المختبر',
+        storeNameLabelEn: 'Lab name',
+        descriptionLabelAr: 'وصف المختبر',
+        descriptionLabelEn: 'Lab description',
+        coverLabelAr: 'صورة المختبر',
+        coverLabelEn: 'Lab cover',
+        logoLabelAr: 'شعار المختبر',
+        logoLabelEn: 'Lab logo',
+        workingHoursLabelAr: 'أوقات الدوام',
+        workingHoursLabelEn: 'Working hours',
+        deliveryAreasLabelAr: 'مناطق الخدمة',
+        deliveryAreasLabelEn: 'Service areas',
+        deliveryFeeLabelAr: 'رسوم الخدمة',
+        deliveryFeeLabelEn: 'Service fee',
+        businessDescriptionAr: 'مختبر طبي',
+        businessDescriptionEn: 'Medical Lab',
       );
     case 'used':
       return const MerchantServiceLabels(

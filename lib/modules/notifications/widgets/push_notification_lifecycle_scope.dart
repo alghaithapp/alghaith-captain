@@ -20,6 +20,8 @@ import '../../courier/providers/courier_provider_context.dart';
 import '../../../services/incoming_call_watcher.dart';
 import '../../../services/incoming_call_coordinator.dart';
 import '../../../services/taxi_request_coordinator.dart';
+import '../../taxi/utils/taxi_driver_location.dart';
+import '../../taxi/utils/taxi_driver_pickup_road_distance.dart';
 
 class PushNotificationLifecycleScope extends StatefulWidget {
   final Widget child;
@@ -73,17 +75,22 @@ class _PushNotificationLifecycleScopeState
     }
   }
 
+  /// يستقبل إشعارات التكسي إذا كان مسجّلاً كسائق معتمد — حتى لو الدور الحالي زبون/تاجر.
+  bool _canReceiveDriverTaxiAlerts() {
+    if (!mounted) return false;
+    final driver = context.driverProvider;
+    return driver.hasDriverProfile && driver.isDriverApproved;
+  }
+
   Future<void> _handleTaxiIncomingPush() async {
     if (!mounted) return;
-    final auth = context.authProvider;
-    if (auth.userRole != 'driver') return;
+    if (!_canReceiveDriverTaxiAlerts()) return;
     await context.read<TaxiProvider>().fetchIncomingRequests();
   }
 
   Future<void> _handleNewIncomingRequests(List<TaxiRequest> requests) async {
     if (!mounted || requests.isEmpty) return;
-    final auth = context.authProvider;
-    if (auth.userRole != 'driver') return;
+    if (!_canReceiveDriverTaxiAlerts()) return;
 
     final fresh = <TaxiRequest>[];
     for (final request in requests) {
@@ -100,13 +107,24 @@ class _PushNotificationLifecycleScopeState
     final primary = fresh.first;
     final isAdmin = primary.isAdminCustomer;
     final title = isAdmin
-        ? '🚕 طلب تكسي من الإدارة'
+        ? '🚕 الادمن'
         : '🚕 طلب تكسي جديد';
-    final body = isAdmin
-        ? 'طلب من إدارة الغيث — افتح الطلب لعرض التفاصيل.'
+    var body = isAdmin
+        ? 'طلب الادمن — افتح الطلب لعرض التفاصيل.'
         : (primary.pickupAddress.trim().isNotEmpty
             ? 'من: ${primary.pickupAddress}'
             : 'لديك طلب خدمة توصيل جديد');
+
+    final (driverLat, driverLng) = resolveDriverMapLatLng(context);
+    final awayLabel = await TaxiDriverPickupRoadDistance.awayLabel(
+      driverLat: driverLat,
+      driverLng: driverLng,
+      pickupLat: primary.pickupLat,
+      pickupLng: primary.pickupLng,
+    );
+    if (awayLabel != null && awayLabel.isNotEmpty) {
+      body = '$awayLabel · $body';
+    }
 
     HapticFeedback.heavyImpact();
     SystemSound.play(SystemSoundType.alert);
@@ -127,6 +145,7 @@ class _PushNotificationLifecycleScopeState
         'dropoffLat': primary.dropoffLat,
         'dropoffLng': primary.dropoffLng,
         'distanceKm': primary.distanceKm,
+        'driverAwayLabel': awayLabel ?? '',
         'taxiType': primary.taxiType.toApiName,
         'fare': primary.fare,
         'fareEconomic': primary.fareEconomic,
@@ -158,11 +177,49 @@ class _PushNotificationLifecycleScopeState
 
   Future<void> _handleTaxiStatusPush(Map<String, dynamic> data) async {
     if (!mounted) return;
-    final auth = context.authProvider;
     final taxi = context.read<TaxiProvider>();
-    if (auth.userRole == 'driver') {
-      final eventKey = data['eventKey']?.toString() ?? '';
-      if (eventKey == 'taxi:pool_new') {
+    final eventKey = data['eventKey']?.toString() ?? '';
+    final audience = data['audience']?.toString() ?? '';
+    final isDriverDirected = audience == 'driver' ||
+        eventKey.contains(':pool_new') ||
+        eventKey.contains(':pool_returned') ||
+        eventKey == 'taxi:cancelled';
+
+    if (_canReceiveDriverTaxiAlerts() && isDriverDirected) {
+      if (eventKey == 'taxi:admin_assigned') {
+        await taxi.loadDriverActiveRequest();
+        if (!mounted) return;
+        if (context.shellProvider.inAppAlertsEnabled) {
+          unawaited(showInAppNotificationBanner(
+            context: context,
+            title: 'تم تعيينك للرحلة',
+            body: 'عيّنتك الإدارة لرحلة — افتح التطبيق للمتابعة',
+            accentColor: const Color(0xFF0EA5E9),
+            icon: Icons.assignment_ind_rounded,
+            autoHide: const Duration(seconds: 6),
+            dedupeKey: 'taxi:admin_assigned:${data['requestId'] ?? data['orderId'] ?? ''}',
+          ));
+        }
+        return;
+      }
+      if (eventKey == 'taxi:admin_unassigned') {
+        await taxi.loadDriverActiveRequest();
+        await taxi.fetchIncomingRequests();
+        if (!mounted) return;
+        if (context.shellProvider.inAppAlertsEnabled) {
+          unawaited(showInAppNotificationBanner(
+            context: context,
+            title: 'تم سحب الرحلة',
+            body: 'أعادت الإدارة تعيين هذه الرحلة لكابتن آخر',
+            accentColor: const Color(0xFFDC2626),
+            icon: Icons.swap_horiz_rounded,
+            autoHide: const Duration(seconds: 5),
+            dedupeKey: 'taxi:admin_unassigned:${data['requestId'] ?? data['orderId'] ?? ''}',
+          ));
+        }
+        return;
+      }
+      if (eventKey == 'taxi:pool_new' || eventKey.contains(':pool_returned')) {
         final requestId = (data['requestId'] ?? data['orderId'] ?? '')
             .toString()
             .trim();
@@ -173,7 +230,7 @@ class _PushNotificationLifecycleScopeState
           final title = (data['title'] ?? '').toString().trim().isNotEmpty
               ? data['title'].toString().trim()
               : (isAdmin
-                  ? '🚕 طلب تكسي من الإدارة'
+                  ? '🚕 الادمن'
                   : '🚕 طلب تكسي جديد');
           final body = (data['body'] ?? '').toString().trim().isNotEmpty
               ? data['body'].toString().trim()
@@ -199,22 +256,27 @@ class _PushNotificationLifecycleScopeState
           if (requestData != null) {
             final request = TaxiRequest.fromMap(requestData);
             if (request.id.isNotEmpty) {
-              taxi.injectIncomingRequest(request);
+              if (taxi.injectIncomingRequest(request)) {
+                TaxiRequestCoordinator.presentFromMap(requestData, force: true);
+              }
             }
-            TaxiRequestCoordinator.presentFromMap(requestData);
           }
         }
       } else if (eventKey == 'taxi:cancelled') {
-        // أزل إشعار الطلب وأظهر تنبيهاً أحمر واضحاً بالإلغاء.
+        // أزل الطلب من القائمة. تنبيه الإلغاء الأحمر فقط للكابتن
+        // الذي كان معيّناً على الرحلة — وليس لكل من يستقبل بث الـ pool.
         final requestId = (data['requestId'] ?? data['orderId'] ?? '')
             .toString()
             .trim();
+        final assignedId = taxi.currentRequest?.id.trim() ?? '';
+        final wasAssignedDriver =
+            requestId.isNotEmpty && assignedId == requestId;
         if (requestId.isNotEmpty) {
           PushNotificationInbox.cancelTaxiRequestNotification(requestId);
           taxi.handleIncomingCancelled(requestId);
           TaxiRequestCoordinator.dismissIfShowing(requestId);
         }
-        if (context.shellProvider.inAppAlertsEnabled) {
+        if (wasAssignedDriver && context.shellProvider.inAppAlertsEnabled) {
           unawaited(showInAppNotificationBanner(
             context: context,
             title: 'تم إلغاء الرحلة',
@@ -234,7 +296,6 @@ class _PushNotificationLifecycleScopeState
     await taxi.loadActiveRequest();
     if (!mounted) return;
 
-    final eventKey = data['eventKey']?.toString() ?? '';
     final shell = context.shellProvider;
 
     // بانر داخلي لمراحل تقدم الرحلة — الزبون يرى التقدم حتى دون فتح الشاشة.
@@ -292,6 +353,15 @@ class _PushNotificationLifecycleScopeState
               ? 'وافق الكابتن $driverName على طلبك وهو في الطريق إليك.'
               : 'وافق الكابتن على طلبك وهو في الطريق إليك.',
           icon: Icons.check_circle_rounded,
+        );
+      case 'taxi:admin_reassigned':
+        final newCaptain = (data['driverName'] ?? '').toString().trim();
+        return (
+          title: 'تم تعيين كابتن جديد',
+          body: newCaptain.isNotEmpty
+              ? 'الكابتن $newCaptain سيتابع رحلتك — تم التحديث من الإدارة.'
+              : 'تم تعيين كابتن جديد لرحلتك من الإدارة.',
+          icon: Icons.swap_horiz_rounded,
         );
       case 'taxi:driver_arrived':
         return (
@@ -371,10 +441,12 @@ class _PushNotificationLifecycleScopeState
         : (message.notification?.body?.trim() ?? '');
     if (title.isEmpty && body.isEmpty) return;
 
-    final audience = notificationAudienceForRole(
-          context.authProvider.userRole,
-        ) ??
-        'customer';
+    // احفظ الإشعار بجمهور الرسالة نفسه (تاجر/مندوب/سائق...) وليس الدور الحالي فقط.
+    final messageAudience = message.data['audience']?.toString().trim();
+    final audience = (messageAudience != null && messageAudience.isNotEmpty)
+        ? messageAudience
+        : (notificationAudienceForRole(context.authProvider.userRole) ??
+            'customer');
     final category = _inboxCategoryForPush(categoryName, eventKey);
     final dedupe = eventKey.isNotEmpty
         ? eventKey
@@ -424,7 +496,8 @@ class _PushNotificationLifecycleScopeState
     }
 
     await PushNotificationService.instance.ensureUserBinding(phone);
-    if (auth.userRole == 'driver') {
+    // أبقِ اتصال الكابتن نشطاً إذا كان مسجّلاً كسائق — حتى وهو بواجهة الزبون/التاجر.
+    if (_canReceiveDriverTaxiAlerts()) {
       final taxi = context.read<TaxiProvider>();
       final driver = context.driverProvider;
       final presence = DriverPresenceService.instance;
@@ -478,12 +551,19 @@ class _PushNotificationLifecycleScopeState
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      try {
+        context.read<TaxiProvider>().setAppInBackground(false);
+      } catch (_) {}
       unawaited(_onLifecycleRefresh());
       return;
     }
     // لا نوقف المراقبة عند inactive — يحدث كثيراً أثناء المحادثة والمكالمة.
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      try {
+        // في الخلفية/التطبيق مطفي: إشعار FCM الخارجي يكفي لطلبات التكسي.
+        context.read<TaxiProvider>().setAppInBackground(true);
+      } catch (_) {}
       IncomingCallWatcher.instance.unbind();
       _watchedPhone = null;
     }

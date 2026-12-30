@@ -5,11 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/data/iraq_admin_areas.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../providers/app_provider.dart';
 import '../../../providers/app_shell_context.dart';
 import '../providers/driver_provider_context.dart';
 import '../services/driver_service.dart';
+import '../../taxi/providers/taxi_provider.dart';
+import '../../../utils/driver_profile_fields.dart';
 import '../../common/screens/notifications_screen.dart';
 import '../../merchant/screens/merchant_chat_inbox_screen.dart';
 import '../../chat/services/chat_service.dart';
@@ -27,15 +30,52 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
   @override
   Widget build(BuildContext context) {
     final driver = context.watchDriverProvider();
-    final app = context.watch<AppProvider>();
     final shell = context.watchShellProvider();
+    final app = context.watch<AppProvider>();
     final profile = driver.driverProfile ?? const {};
-    const typeLabel = 'كابتن';
+    const typeLabel = 'سائق';
     final isAvailable = profile['available'] as bool? ?? true;
+    final taxi = context.watch<TaxiProvider>();
+    final frozen = taxi.isDriverPenaltyFrozen;
+    final remainingMinutes = (() {
+      final raw = taxi.driverPenaltyStatus?['remainingMs'];
+      final ms = raw is num ? raw.toInt() : int.tryParse('$raw') ?? 0;
+      return (ms / 60000).ceil().clamp(1, 999);
+    })();
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (frozen)
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFEBEE),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFFFCDD2)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Icon(Icons.block_rounded, color: Color(0xFFC62828)),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'حسابك محظور مؤقتاً بسبب 3 عقوبات إلغاء خلال يوم واحد.\n'
+                    'يمكنك استقبال طلبات الزبائن بعد حوالي $remainingMinutes دقيقة.',
+                    style: const TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFB71C1C),
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
@@ -57,7 +97,7 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'حساب كابتن الغيث',
+                      'حساب السائق',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 18,
@@ -67,7 +107,7 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'سائق تكسي — استقبال الرحلات',
+                      'توصيل الطلبات والمطاعم',
                       style: const TextStyle(
                         color: Colors.white70,
                         fontSize: 12,
@@ -229,7 +269,26 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
         DrvInfoTile(label: 'نوع الحساب', value: typeLabel),
         DrvInfoTile(label: 'السيارة', value: '${profile['vehicle'] ?? '-'}'),
         DrvInfoTile(label: 'اللوحة', value: '${profile['plate'] ?? '-'}'),
-        DrvInfoTile(label: 'المنطقة', value: '${profile['area'] ?? '-'}'),
+        DrvInfoTile(
+          label: 'المحافظة',
+          value: DriverProfileFields.governorate(profile).isNotEmpty
+              ? DriverProfileFields.governorate(profile)
+              : '-',
+        ),
+        DrvInfoTile(
+          label: 'القضاء',
+          value: DriverProfileFields.district(profile).isNotEmpty
+              ? DriverProfileFields.district(profile)
+              : '-',
+        ),
+        DrvInfoTile(
+          label: 'الناحية / الريف',
+          value: DriverProfileFields.locality(profile).isNotEmpty
+              ? DriverProfileFields.locality(profile)
+              : (profile['area']?.toString().trim().isNotEmpty == true
+                  ? '${profile['area']}'
+                  : '-'),
+        ),
         if ((profile['notes'] as String?)?.isNotEmpty ?? false)
           DrvInfoTile(
             label: 'ملاحظات',
@@ -279,13 +338,30 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
         TextEditingController(text: '${profile['vehicle'] ?? ''}');
     final plateController =
         TextEditingController(text: '${profile['plate'] ?? ''}');
-    final areaController =
-        TextEditingController(text: '${profile['area'] ?? ''}');
     final notesController =
         TextEditingController(text: '${profile['notes'] ?? ''}');
     String? profileImage = profile['profileImage'] as String?;
     String? carImage = profile['carImage'] as String?;
     bool isAvailable = profile['available'] as bool? ?? true;
+    final savedGov = IraqAdminAreas.governorateByName(
+      DriverProfileFields.governorate(profile),
+    );
+    String? selectedGovernorateId = savedGov?.id;
+    final savedDistrict = savedGov == null
+        ? null
+        : IraqAdminAreas.districtById(
+            savedGov,
+            DriverProfileFields.district(profile),
+          );
+    String? selectedDistrictId = savedDistrict?.id;
+    final savedLocality = savedDistrict == null
+        ? null
+        : IraqAdminAreas.localityById(
+            savedDistrict,
+            DriverProfileFields.locality(profile),
+          );
+    String? selectedLocalityId = savedLocality?.id;
+    var isSaving = false;
 
     Future<String?> pickAndUploadImage() async {
       final picker = ImagePicker();
@@ -300,10 +376,19 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      isDismissible: true,
+      enableDrag: true,
       builder: (sheetContext) {
         return StatefulBuilder(
           builder: (context, setSheetState) {
-            return DraggableScrollableSheet(
+            final gov = IraqAdminAreas.governorateById(selectedGovernorateId);
+            final district = gov == null
+                ? null
+                : IraqAdminAreas.districtById(gov, selectedDistrictId);
+            final localities = district?.localities ?? const <IraqLocality>[];
+            return PopScope(
+              canPop: !isSaving,
+              child: DraggableScrollableSheet(
               initialChildSize: 0.92,
               minChildSize: 0.7,
               maxChildSize: 0.98,
@@ -330,7 +415,7 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        'تعديل ملف الكابتن',
+                        'تعديل ملف السائق',
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w900,
@@ -382,7 +467,135 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                       _editField('رقم الهاتف', phoneController),
                       _editField('نوع السيارة', vehicleController),
                       _editField('رقم اللوحة', plateController),
-                      _editField('منطقة العمل', areaController),
+                      const SizedBox(height: 4),
+                      Text(
+                        'منطقة التواجد',
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontWeight: FontWeight.w800,
+                          color: Colors.grey.shade700,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        value: IraqAdminAreas.governorates
+                                .any((g) => g.id == selectedGovernorateId)
+                            ? selectedGovernorateId
+                            : null,
+                        items: IraqAdminAreas.governorates
+                            .map(
+                              (g) => DropdownMenuItem(
+                                value: g.id,
+                                child: Text(
+                                  g.nameAr,
+                                  style: const TextStyle(fontFamily: 'Cairo'),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) {
+                          setSheetState(() {
+                            selectedGovernorateId = value;
+                            selectedDistrictId = null;
+                            selectedLocalityId = null;
+                          });
+                        },
+                        decoration: InputDecoration(
+                          labelText: 'المحافظة',
+                          labelStyle: const TextStyle(fontFamily: 'Cairo'),
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        value: (gov?.districts ?? const [])
+                                .any((d) => d.id == selectedDistrictId)
+                            ? selectedDistrictId
+                            : null,
+                        items: (gov?.districts ?? const [])
+                            .map(
+                              (d) => DropdownMenuItem(
+                                value: d.id,
+                                enabled: d.selectable,
+                                child: Text(
+                                  d.selectable
+                                      ? d.nameAr
+                                      : '${d.nameAr} (قريباً)',
+                                  style: TextStyle(
+                                    fontFamily: 'Cairo',
+                                    color: d.selectable
+                                        ? null
+                                        : const Color(0xFF9CA3AF),
+                                  ),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: selectedGovernorateId == null
+                            ? null
+                            : (value) {
+                                setSheetState(() {
+                                  selectedDistrictId = value;
+                                  selectedLocalityId = null;
+                                });
+                              },
+                        decoration: InputDecoration(
+                          labelText: 'القضاء',
+                          labelStyle: const TextStyle(fontFamily: 'Cairo'),
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      DropdownButtonFormField<String>(
+                        value: localities.any((l) => l.id == selectedLocalityId)
+                            ? selectedLocalityId
+                            : null,
+                        items: localities
+                            .map(
+                              (l) => DropdownMenuItem(
+                                value: l.id,
+                                enabled: l.selectable,
+                                child: Text(
+                                  l.selectable
+                                      ? l.nameAr
+                                      : '${l.nameAr} (قريباً)',
+                                  style: TextStyle(
+                                    fontFamily: 'Cairo',
+                                    color: l.selectable
+                                        ? null
+                                        : const Color(0xFF9CA3AF),
+                                  ),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: selectedDistrictId == null
+                            ? null
+                            : (value) {
+                                setSheetState(() => selectedLocalityId = value);
+                              },
+                        decoration: InputDecoration(
+                          labelText: 'الناحية / الريف',
+                          labelStyle: const TextStyle(fontFamily: 'Cairo'),
+                          filled: true,
+                          fillColor: Colors.white,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
                       _editField('ملاحظات', notesController, maxLines: 3),
                       const SizedBox(height: 16),
                       SizedBox(
@@ -391,49 +604,109 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
                           color: AppColors.accent,
                           borderRadius: BorderRadius.circular(18),
                           padding: const EdgeInsets.symmetric(vertical: 15),
-                          onPressed: () async {
-                            try {
-                              await driver.setDriverProfile({
-                                'type': 'taxi',
-                                'services': {'taxi': true, 'delivery': false},
-                                'name': nameController.text.trim(),
-                                'phone': phoneController.text.trim(),
-                                'vehicle': vehicleController.text.trim(),
-                                'plate': plateController.text.trim(),
-                                'area': areaController.text.trim(),
-                                'notes': notesController.text.trim(),
-                                'available': isAvailable,
-                                'profileImage': profileImage,
-                                'carImage': carImage,
-                              });
-                            } catch (error) {
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'تعذر حفظ التعديلات. تحقق من اتصالك ثم أعد المحاولة.',
-                                    style: const TextStyle(fontFamily: 'Cairo'),
+                          onPressed: isSaving
+                              ? null
+                              : () async {
+                                  final selectedGovernorate =
+                                      IraqAdminAreas.governorateById(
+                                    selectedGovernorateId,
+                                  );
+                                  final selectedDistrict =
+                                      selectedGovernorate == null
+                                          ? null
+                                          : IraqAdminAreas.districtById(
+                                              selectedGovernorate,
+                                              selectedDistrictId,
+                                            );
+                                  final selectedLocality =
+                                      selectedDistrict == null
+                                          ? null
+                                          : IraqAdminAreas.localityById(
+                                              selectedDistrict,
+                                              selectedLocalityId,
+                                            );
+                                  if (selectedGovernorate == null ||
+                                      selectedDistrict == null ||
+                                      !selectedDistrict.selectable ||
+                                      selectedLocality == null ||
+                                      !selectedLocality.selectable) {
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'اختر منطقة متاحة: الصويرة أو المزرعة أو التنمية',
+                                          style: TextStyle(fontFamily: 'Cairo'),
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  setSheetState(() => isSaving = true);
+                                  try {
+                                    await driver.setDriverProfile({
+                                      'type': 'taxi',
+                                      'services': {
+                                        'taxi': true,
+                                        'delivery': false,
+                                      },
+                                      'name': nameController.text.trim(),
+                                      'phone': phoneController.text.trim(),
+                                      'vehicle': vehicleController.text.trim(),
+                                      'plate': plateController.text.trim(),
+                                      'governorate':
+                                          selectedGovernorate.nameAr,
+                                      'district': selectedDistrict.nameAr,
+                                      'locality': selectedLocality.nameAr,
+                                      'city': selectedDistrict.nameAr,
+                                      'area': IraqAdminAreas.formatWorkArea(
+                                        districtNameAr:
+                                            selectedDistrict.nameAr,
+                                        localityNameAr:
+                                            selectedLocality.nameAr,
+                                      ),
+                                      'notes': notesController.text.trim(),
+                                      'available': isAvailable,
+                                      'profileImage': profileImage,
+                                      'carImage': carImage,
+                                    });
+                                  } catch (error) {
+                                    if (!context.mounted) return;
+                                    setSheetState(() => isSaving = false);
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          'تعذر حفظ التعديلات. تحقق من اتصالك ثم أعد المحاولة.',
+                                          style: const TextStyle(
+                                            fontFamily: 'Cairo',
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  if (context.mounted) {
+                                    Navigator.pop(sheetContext);
+                                  }
+                                },
+                          child: isSaving
+                              ? const CupertinoActivityIndicator(
+                                  color: Colors.white,
+                                )
+                              : const Text(
+                                  'حفظ التعديلات',
+                                  style: TextStyle(
+                                    fontFamily: 'Cairo',
+                                    fontWeight: FontWeight.w900,
+                                    color: Colors.white,
                                   ),
                                 ),
-                              );
-                              return;
-                            }
-                            if (context.mounted) Navigator.pop(sheetContext);
-                          },
-                          child: Text(
-                            'حفظ التعديلات',
-                            style: const TextStyle(
-                              fontFamily: 'Cairo',
-                              fontWeight: FontWeight.w900,
-                              color: Colors.white,
-                            ),
-                          ),
                         ),
                       ),
                     ],
                   ),
                 );
               },
+            ),
             );
           },
         );
@@ -444,7 +717,6 @@ class _DriverAccountScreenState extends State<DriverAccountScreen> {
     phoneController.dispose();
     vehicleController.dispose();
     plateController.dispose();
-    areaController.dispose();
     notesController.dispose();
   }
 

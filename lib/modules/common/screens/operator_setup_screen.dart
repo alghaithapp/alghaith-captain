@@ -18,7 +18,9 @@ import '../../courier/providers/courier_provider_context.dart';
 import '../../../utils/courier_profile_fields.dart';
 import '../../../utils/driver_profile_fields.dart';
 import '../../../utils/helpers.dart';
+import '../../../services/supabase_service.dart';
 import '../../../widgets/app_image.dart';
+import '../../../widgets/iraq_admin_area_picker.dart';
 import '../../merchant/widgets/merchant_image_upload_slot.dart';
 
 class OperatorSetupScreen extends StatefulWidget {
@@ -45,12 +47,17 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
   String? _vehicleRegFrontImageRef;
   String? _vehicleRegBackImageRef;
   String _selectedTaxiType = '';
+  String? _selectedGovernorateId;
+  String? _selectedDistrictId;
+  String? _selectedLocalityId;
   bool _isUploadingImage = false;
   bool _isSaving = false;
+  late final TextEditingController _merchantPhoneController;
 
   bool get _isDriver => widget.role == 'driver';
 
-  bool get _isCarTaxi => _selectedTaxiType == 'economic';
+  bool get _isCarTaxi =>
+      _selectedTaxiType == 'economic' || _selectedTaxiType == 'starx11';
 
   String get _vehicleImageTitle {
     switch (_selectedTaxiType) {
@@ -58,6 +65,8 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
         return 'صورة التكتك';
       case 'wazz':
         return 'صورة الواز';
+      case 'starx11':
+        return 'صورة ستاركس 11';
       default:
         return 'صورة السيارة';
     }
@@ -69,6 +78,8 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
         return 'صورة واضحة للتكتك';
       case 'wazz':
         return 'صورة واضحة للدراجة';
+      case 'starx11':
+        return 'صورة واضحة لسيارة ستاركس 11 راكب';
       default:
         return 'صورة واضحة للمركبة';
     }
@@ -80,6 +91,8 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
         return Icons.electric_rickshaw_rounded;
       case 'wazz':
         return Icons.two_wheeler_rounded;
+      case 'starx11':
+        return Icons.airport_shuttle_rounded;
       default:
         return Icons.directions_car_rounded;
     }
@@ -116,6 +129,14 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
       _areaController = TextEditingController(
         text: DriverProfileFields.area(profile),
       );
+      final savedIds = IraqAdminAreaPicker.idsFromNames(
+        governorate: DriverProfileFields.governorate(profile),
+        district: DriverProfileFields.district(profile),
+        locality: DriverProfileFields.locality(profile),
+      );
+      _selectedGovernorateId = savedIds.governorateId;
+      _selectedDistrictId = savedIds.districtId;
+      _selectedLocalityId = savedIds.localityId;
       _profileImageRef = DriverProfileFields.profileImage(profile).isNotEmpty
           ? DriverProfileFields.profileImage(profile)
           : null;
@@ -159,7 +180,17 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
       );
       _plateController = TextEditingController();
       _vehicleController = TextEditingController();
-      _areaController = TextEditingController();
+      _areaController = TextEditingController(
+        text: CourierProfileFields.area(profile),
+      );
+      final savedIds = IraqAdminAreaPicker.idsFromNames(
+        governorate: CourierProfileFields.governorate(profile),
+        district: CourierProfileFields.district(profile),
+        locality: CourierProfileFields.locality(profile),
+      );
+      _selectedGovernorateId = savedIds.governorateId;
+      _selectedDistrictId = savedIds.districtId;
+      _selectedLocalityId = savedIds.localityId;
       _profileImageRef = CourierProfileFields.profileImage(profile).isNotEmpty
           ? CourierProfileFields.profileImage(profile)
           : null;
@@ -179,6 +210,15 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
       _vehicleRegFrontImageRef = null;
       _vehicleRegBackImageRef = null;
     }
+    _merchantPhoneController = TextEditingController(
+      text: (!_isDriver
+              ? (courier.courierProfile?['linkedMerchantPhone'] ??
+                      courier.courierProfile?['merchantPhone'] ??
+                      '')
+                  .toString()
+              : '')
+          .trim(),
+    );
   }
 
   @override
@@ -190,6 +230,7 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
     _plateController.dispose();
     _vehicleController.dispose();
     _areaController.dispose();
+    _merchantPhoneController.dispose();
     super.dispose();
   }
 
@@ -266,7 +307,12 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
     final mukhtarName = _mukhtarNameController.text.trim();
     final plate = _plateController.text.trim();
     final vehicle = _vehicleController.text.trim();
-    final area = _areaController.text.trim();
+    final selectedArea = IraqAdminAreaPicker.resolve(
+      governorateId: _selectedGovernorateId,
+      districtId: _selectedDistrictId,
+      localityId: _selectedLocalityId,
+    );
+    final area = selectedArea?.areaLabel ?? _areaController.text.trim();
     final profileImage = _profileImageRef?.trim() ?? '';
     final vehicleImage = _vehicleImageRef?.trim() ?? '';
     final idFrontImage = _idFrontImageRef?.trim() ?? '';
@@ -300,11 +346,16 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
       _showMessage('أدخل اسم المختار');
       return;
     }
+    if (selectedArea == null) {
+      _showMessage('اختر منطقة متاحة: الصويرة أو المزرعة أو التنمية');
+      return;
+    }
     if (_isDriver) {
-      if (_selectedTaxiType != 'tuktuk' &&
-          _selectedTaxiType != 'wazz' &&
-          _selectedTaxiType != 'economic') {
-        _showMessage('اختر نوع الخدمة: تكتك، واز، أو تكسي اقتصادي');
+      if (_selectedTaxiType != 'economic' &&
+          _selectedTaxiType != 'starx11' &&
+          _selectedTaxiType != 'tuktuk' &&
+          _selectedTaxiType != 'wazz') {
+        _showMessage('اختر نوع الخدمة: تكسي اقتصادي أو ستاركس 11 راكب');
         return;
       }
       if (plate.isEmpty) {
@@ -317,10 +368,6 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
         _showMessage(_isCarTaxi
             ? 'أدخل نوع السيارة'
             : 'أدخل نوع المركبة');
-        return;
-      }
-      if (area.isEmpty) {
-        _showMessage('أدخل منطقة العمل');
         return;
       }
     }
@@ -374,6 +421,10 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
           'vehicle': vehicle,
           'vehicleModel': vehicle,
           'taxiType': _selectedTaxiType,
+          'governorate': selectedArea!.governorateNameAr,
+          'district': selectedArea.districtNameAr,
+          'locality': selectedArea.localityNameAr,
+          'city': selectedArea.districtNameAr,
           'area': area,
           'profileImage': profileImage,
           'carImage': vehicleImage,
@@ -389,6 +440,11 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
           'phone': phone,
           'homeAddress': homeAddress,
           'mukhtarName': mukhtarName,
+          'governorate': selectedArea!.governorateNameAr,
+          'district': selectedArea.districtNameAr,
+          'locality': selectedArea.localityNameAr,
+          'city': selectedArea.districtNameAr,
+          'area': area,
           'profileImage': profileImage,
           'vehicleImage': vehicleImage,
           'residenceCardImage': residenceCardImage,
@@ -396,6 +452,19 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
           'idBackImage': idBackImage,
           'available': courier.courierProfile?['available'] as bool? ?? false,
         });
+        final merchantPhone = PhoneUtils.normalize(
+          _merchantPhoneController.text.trim(),
+        );
+        if (PhoneUtils.isValidIraqiMobile(merchantPhone)) {
+          try {
+            await SupabaseService.requestCourierMerchantLink({
+              'merchantPhone': merchantPhone,
+              'displayName': name,
+            });
+          } catch (_) {
+            // لا نمنع إكمال التسجيل إن فشل طلب الربط
+          }
+        }
       }
       if (!mounted) return;
       if (isEditing && Navigator.of(context).canPop()) {
@@ -472,11 +541,6 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
               Navigator.of(context).pop();
               return;
             }
-            // في تطبيق الكابتن لا نبدّل إلى زبون — تسجيل خروج فقط.
-            if (_isDriver) {
-              app.resetAll();
-              return;
-            }
             app.setUserRole('customer');
           },
         ),
@@ -532,9 +596,43 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
                 : 'أدخل اسم مختار المنطقة',
             controller: _mukhtarNameController,
           ),
+          if (!_isDriver) ...[
+            _Field(
+              label: 'رقم متجر خاص (اختياري)',
+              hintText: 'إن كنت مندوب متجر معيّن — أدخل رقم هاتف المتجر',
+              controller: _merchantPhoneController,
+              keyboardType: TextInputType.phone,
+              inputFormatters: const [
+                WesternDigitsInputFormatter(maxLength: 11),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text(
+                'سيصل طلب انضمام للتاجر للموافقة. يمكنك تركه فارغاً للعمل كمندوب عام للمنصة.',
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 12,
+                  color: AppColors.textSecondary,
+                  height: 1.4,
+                ),
+              ),
+            ),
+          ],
           if (_isDriver) ...[
             const SizedBox(height: 20),
-            const _SectionTitle(text: 'نوع الخدمة'),
+            const _SectionTitle(text: 'نوع المركبة'),
+            const SizedBox(height: 8),
+            const Text(
+              'اختر تكسي اقتصادي أو ستاركس 11 — ستصلك فقط طلبات النوع الذي تسجّل به.',
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF667085),
+                height: 1.5,
+              ),
+            ),
             const SizedBox(height: 8),
             _TaxiTypePicker(
               selected: _selectedTaxiType,
@@ -549,7 +647,9 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
                   ? 'مثال: تكتك — ركشة'
                   : _selectedTaxiType == 'wazz'
                       ? 'مثال: دراجة نارية — هوندا'
-                      : 'مثال: سيارة صالون — تاكسي',
+                      : _selectedTaxiType == 'starx11'
+                          ? 'مثال: ستاركس — 11 راكب'
+                          : 'مثال: سيارة صالون — تاكسي',
               controller: _vehicleController,
             ),
             _Field(
@@ -557,14 +657,31 @@ class _OperatorSetupScreenState extends State<OperatorSetupScreen> {
               hintText: 'مثال: 12345 بغداد',
               controller: _plateController,
             ),
-            _Field(
-              label: 'منطقة العمل',
-              hintText: 'المدينة أو المنطقة التي ستعمل بها',
-              controller: _areaController,
-            ),
           ],
+          const SizedBox(height: 8),
+          IraqAdminAreaPicker(
+            governorateId: _selectedGovernorateId,
+            districtId: _selectedDistrictId,
+            localityId: _selectedLocalityId,
+            onGovernorateChanged: (value) {
+              setState(() {
+                _selectedGovernorateId = value;
+                _selectedDistrictId = null;
+                _selectedLocalityId = null;
+              });
+            },
+            onDistrictChanged: (value) {
+              setState(() {
+                _selectedDistrictId = value;
+                _selectedLocalityId = null;
+              });
+            },
+            onLocalityChanged: (value) {
+              setState(() => _selectedLocalityId = value);
+            },
+          ),
           if (_isDriver) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
             const _SectionTitle(text: 'الصور الثبوتية'),
             const SizedBox(height: 8),
           ] else ...[
@@ -866,20 +983,19 @@ class _TaxiTypePicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final options = [
-      (id: 'tuktuk', type: TaxiType.tuktuk),
-      (id: 'wazz', type: TaxiType.wazz),
       (id: 'economic', type: TaxiType.economic),
+      (id: 'starx11', type: TaxiType.starx11),
     ];
 
     return Column(
       children: [
-        for (final option in options) ...[
+        for (var i = 0; i < options.length; i++) ...[
           _TaxiTypeOptionCard(
-            type: option.type,
-            isSelected: selected == option.id,
-            onTap: () => onChanged(option.id),
+            type: options[i].type,
+            isSelected: selected == options[i].id,
+            onTap: () => onChanged(options[i].id),
           ),
-          if (option.id != 'economic') const SizedBox(height: 10),
+          if (i != options.length - 1) const SizedBox(height: 10),
         ],
       ],
     );

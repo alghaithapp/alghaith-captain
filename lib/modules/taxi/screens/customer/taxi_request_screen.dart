@@ -28,9 +28,11 @@ import '../../services/taxi_places_service.dart';
 import '../../widgets/taxi_map_widget.dart';
 import '../../widgets/taxi_type_image.dart';
 import 'taxi_saved_places_screen.dart';
+import 'taxi_open_trip_screen.dart';
 import '../../widgets/taxi_customer_trip_actions.dart';
 import '../../utils/taxi_labels.dart';
 import '../../utils/taxi_stop_wait_options.dart';
+import '../../utils/taxi_type_availability.dart';
 
 /// هدف اختيار الموقع من الخريطة.
 enum _MapPickTarget { pickup, dropoff, stop }
@@ -181,6 +183,12 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
     );
   }
 
+  void _openOpenTripFromRequest() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const TaxiOpenTripScreen()),
+    );
+  }
+
   Future<void> _applySavedPlace(
     TaxiFavoritePlace place,
     TaxiSavedPlaceField field,
@@ -214,8 +222,10 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
     if (mounted) setState(() {});
   }
 
-  /// عند فتح الخدمة: طلب إذن الموقع وتعيين الموقع الحالي كنقطة انطلاق.
+  /// عند فتح الخدمة: طلب إذن الموقع وتعيين الموقع الحالي كنقطة انطلاق
+  /// فقط إذا كان «موقعي التلقائي» مفعّلاً.
   Future<void> _autoSetPickupFromCurrentLocation(TaxiRequest? request) async {
+    if (!_autoLocateEnabled) return;
     if (_draft.pickupCoord != null || _draft.dropoffCoord != null) return;
     if (request != null &&
         !request.isCompleted &&
@@ -261,6 +271,7 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
       _resetTripFormToEmpty();
       return;
     }
+    // الخروج من خدمة التكسي دون إلغاء الطلب النشط.
     Navigator.of(context).maybePop();
   }
 
@@ -451,6 +462,9 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
         (activeRequest.hasAssignedDriver || activeRequest.isPending);
     final showPendingBanner = hasActiveTrip && activeRequest.isPending;
     final showAcceptedBanner = hasActiveTrip && activeRequest.hasAssignedDriver;
+    final topPad = MediaQuery.paddingOf(context).top;
+    // إبقاء الطلب فعّالاً مع السماح بالخروج من خدمة التكسي.
+    final bannerTop = topPad + 64;
 
     // أثناء البحث/الرحلة: اعرض مواقع الطلب النشط إن فُقدت الحالة المحلية.
     final mapPickup = _draft.pickupCoord ??
@@ -465,7 +479,7 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
     return Directionality(
       textDirection: TextDirection.rtl,
       child: PopScope(
-        canPop: !_hasTripDraft && !tripLocked,
+        canPop: !_hasTripDraft,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) return;
           _handleBackPressed();
@@ -492,22 +506,22 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
             ),
 
             // ── الرأس العائم فوق الخريطة (بدل AppBar التقليدي) ──
-            if (!tripLocked)
-              Positioned(
-                top: MediaQuery.of(context).padding.top + 8,
-                left: 14,
-                right: 14,
-                child: _FloatingTopBar(
-                  onBack: _handleBackPressed,
-                  isLocating: _isGettingLocation,
-                  autoLocateEnabled: _autoLocateEnabled,
-                  onLocate: _handleLocateTap,
-                ),
+            Positioned(
+              top: topPad + 8,
+              left: 14,
+              right: 14,
+              child: _FloatingTopBar(
+                onBack: _handleBackPressed,
+                isLocating: _isGettingLocation,
+                autoLocateEnabled: _autoLocateEnabled,
+                onLocate: _handleLocateTap,
+                showLocate: !tripLocked,
               ),
+            ),
 
             if (showAcceptedBanner)
               Positioned(
-                top: 16,
+                top: bannerTop,
                 left: 20,
                 right: 20,
                 child: _ActiveTripBanner(
@@ -525,7 +539,7 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
 
             if (showPendingBanner)
               Positioned(
-                top: 16,
+                top: bannerTop,
                 left: 20,
                 right: 20,
                 child: _PendingTripBanner(
@@ -589,8 +603,16 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
                       )
                     : _TaxiRequestPanel(
                   autoLocateEnabled: _autoLocateEnabled,
-                  onAutoLocateChanged: (value) =>
-                      setState(() => _autoLocateEnabled = value),
+                  onAutoLocateChanged: (value) {
+                    setState(() => _autoLocateEnabled = value);
+                    if (value) {
+                      unawaited(
+                        _getCurrentLocation(
+                          focusDropoffOnSuccess: _draft.dropoffCoord == null,
+                        ),
+                      );
+                    }
+                  },
                   withStop: _withStop,
                   stopWaitMinutes: _draft.stopWaitMinutes,
                   distanceKm: _draft.distanceKm,
@@ -640,8 +662,9 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
                       ? 'رحلة مفتوحة'
                       : _draft.dropoffController.text.trim(),
                   onReset: _resetTripData,
-                  favoritesRow: _SavedAddressesButton(
-                    onTap: _openSavedPlacesFromRequest,
+                  favoritesRow: _OpenTripAndSavedRow(
+                    onOpenTrip: _openOpenTripFromRequest,
+                    onSavedPlaces: _openSavedPlacesFromRequest,
                   ),
                   fieldsCard: TaxiTripRouteFieldsCard(
                     pickupController: _draft.pickupController,
@@ -797,28 +820,24 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
                             )
                           else ...[
                             _FareOptionCard(
-                              type: TaxiType.tuktuk,
-                              price: '${_draft.fareTuktuk} د.ع',
-                              isSelected: false,
-                              enabled: false,
-                              onTap: () {},
-                            ),
-                            const SizedBox(height: 8),
-                            _FareOptionCard(
-                              type: TaxiType.wazz,
-                              price: '${_draft.fareWazz} د.ع',
-                              isSelected: false,
-                              enabled: false,
-                              onTap: () {},
-                            ),
-                            const SizedBox(height: 8),
-                            _FareOptionCard(
                               type: TaxiType.economic,
                               price: '${_draft.fareEconomic} د.ع',
                               isSelected: _draft.selectedTaxiType ==
                                   TaxiType.economic,
                               onTap: () => _draft
                                   .setSelectedTaxiType(TaxiType.economic),
+                            ),
+                            const SizedBox(height: 8),
+                            _FareOptionCard(
+                              type: TaxiType.starx11,
+                              price: '${_draft.fareStarx11} د.ع',
+                              isSelected: _draft.selectedTaxiType ==
+                                  TaxiType.starx11,
+                              enabled: TaxiTypeAvailability
+                                  .isCustomerSelectable(TaxiType.starx11),
+                              comingSoon: TaxiTypeAvailability.starx11ComingSoon,
+                              onTap: () => _draft
+                                  .setSelectedTaxiType(TaxiType.starx11),
                             ),
                             const SizedBox(height: 10),
                             Container(
@@ -1209,11 +1228,14 @@ class _TaxiRequestScreenState extends State<TaxiRequestScreen> {
   }
 
   /// تصفير بيانات الرحلة بالكامل (الانطلاق + الوصول + المسار).
+  /// بعد التصفير يعود اختيار الانطلاق (تلقائي أو يدوي عبر المفتاح).
   void _resetTripData() {
     _draft.reset();
     _draft.showCarSelection = false;
     _withStop = false;
     _panelCollapsed = false;
+    // بعد التصفير: الوضع اليدوي حتى لا يُعاد ملء الانطلاق تلقائياً فوراً.
+    _autoLocateEnabled = false;
     if (mounted) {
       setState(() {});
       FocusScope.of(context).unfocus();
@@ -1314,6 +1336,8 @@ class _TaxiRequestPanel extends StatelessWidget {
               withStop: withStop,
               onChanged: onTripModeChanged,
             ),
+            const SizedBox(height: 8),
+            favoritesRow,
             if (withStop) ...[
               const SizedBox(height: 10),
               _StopWaitDurationPicker(
@@ -1324,12 +1348,7 @@ class _TaxiRequestPanel extends StatelessWidget {
             ],
             const SizedBox(height: 12),
 
-            if (!dropoffSet) ...[
-              favoritesRow,
-              const SizedBox(height: 8),
-            ],
-
-            // ═══ حالة A: لا انطلاق ← اختيار الانطلاق ═══
+            // ═══ حالة A: لا انطلاق ← اختيار الانطلاق (تلقائي/يدوي) ═══
             if (!pickupSet) ...[
               _AutoLocateToggle(
                 enabled: autoLocateEnabled,
@@ -1350,7 +1369,7 @@ class _TaxiRequestPanel extends StatelessWidget {
               ],
             ]
 
-            // ═══ حالة B: انطلاق محدد + لا وصول ← اختيار الوصول ═══
+            // ═══ حالة B: انطلاق محدد + لا وصول ← وصول فقط + تصفير بجانب تحديد الخريطة ═══
             else if (!dropoffSet) ...[
               fieldsCard,
               if (suggestionsPanel != null) ...[
@@ -1360,10 +1379,12 @@ class _TaxiRequestPanel extends StatelessWidget {
                   child: suggestionsPanel!,
                 ),
               ],
-              if (mapPickLabel != null && onMapPick != null) ...[
-                const SizedBox(height: 8),
-                _MapPickInlineButton(label: mapPickLabel!, onTap: onMapPick!),
-              ],
+              const SizedBox(height: 8),
+              _MapPickAndResetRow(
+                mapPickLabel: mapPickLabel,
+                onMapPick: onMapPick,
+                onReset: onReset,
+              ),
             ]
 
             // ═══ حالة C: اكتمل ← ملخص المسار + التوقفات + زر الطلب ═══
@@ -1422,6 +1443,40 @@ class _TaxiRequestPanel extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// صف تحت حقل الانطلاق/الوصول: تحديد من الخريطة (يمين) + تصفير على يسار الشاشة.
+class _MapPickAndResetRow extends StatelessWidget {
+  const _MapPickAndResetRow({
+    required this.mapPickLabel,
+    required this.onMapPick,
+    required this.onReset,
+  });
+
+  final String? mapPickLabel;
+  final VoidCallback? onMapPick;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final showMapPick = mapPickLabel != null && onMapPick != null;
+    return Row(
+      textDirection: TextDirection.rtl,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        if (showMapPick)
+          Flexible(
+            child: _MapPickInlineButton(
+              label: mapPickLabel!,
+              onTap: onMapPick!,
+            ),
+          )
+        else
+          const SizedBox.shrink(),
+        _ResetButton(onTap: onReset),
+      ],
     );
   }
 }
@@ -1813,12 +1868,14 @@ class _FloatingTopBar extends StatelessWidget {
     required this.isLocating,
     required this.autoLocateEnabled,
     required this.onLocate,
+    this.showLocate = true,
   });
 
   final VoidCallback onBack;
   final bool isLocating;
   final bool autoLocateEnabled;
   final VoidCallback onLocate;
+  final bool showLocate;
 
   @override
   Widget build(BuildContext context) {
@@ -1864,26 +1921,32 @@ class _FloatingTopBar extends StatelessWidget {
           ),
         ),
         const Spacer(),
-        _roundMapButton(
-          onTap: isLocating ? null : onLocate,
-          background: autoLocateEnabled ? AppColors.primary : Colors.white,
-          child: isLocating
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: autoLocateEnabled ? Colors.white : AppColors.primary,
+        if (showLocate)
+          _roundMapButton(
+            onTap: isLocating ? null : onLocate,
+            background: autoLocateEnabled ? AppColors.primary : Colors.white,
+            child: isLocating
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color:
+                          autoLocateEnabled ? Colors.white : AppColors.primary,
+                    ),
+                  )
+                : Icon(
+                    autoLocateEnabled
+                        ? Icons.my_location_rounded
+                        : Icons.search_rounded,
+                    size: 18,
+                    color: autoLocateEnabled
+                        ? Colors.white
+                        : AppColors.textPrimary,
                   ),
-                )
-              : Icon(
-                  autoLocateEnabled
-                      ? Icons.my_location_rounded
-                      : Icons.search_rounded,
-                  size: 18,
-                  color: autoLocateEnabled ? Colors.white : AppColors.textPrimary,
-                ),
-        ),
+          )
+        else
+          const SizedBox(width: 44),
       ],
     );
   }
@@ -2159,19 +2222,25 @@ class _ModeOption extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.activeColor,
+    this.activeForeground,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final Color? activeColor;
+  final Color? activeForeground;
 
   @override
   Widget build(BuildContext context) {
+    final bg = activeColor ?? AppColors.primary;
+    final fg = activeForeground ?? Colors.white;
     return AnimatedContainer(
       duration: const Duration(milliseconds: 220),
       curve: Curves.easeOut,
       decoration: BoxDecoration(
-        color: selected ? AppColors.primary : Colors.transparent,
+        color: selected ? bg : Colors.transparent,
         borderRadius: BorderRadius.circular(12),
       ),
       child: Material(
@@ -2190,7 +2259,7 @@ class _ModeOption extends StatelessWidget {
                 fontFamily: 'Cairo',
                 fontSize: 12,
                 fontWeight: FontWeight.w800,
-                color: selected ? Colors.white : AppColors.primary,
+                color: selected ? fg : AppColors.primary,
               ),
             ),
           ),
@@ -2423,40 +2492,47 @@ class _ResetButton extends StatelessWidget {
   }
 }
 
-/// زر عناوين محفوظة — نفس أسلوب «اطلب رحلة»: تركوازي ونص أبيض واضح.
-class _SavedAddressesButton extends StatelessWidget {
-  const _SavedAddressesButton({required this.onTap});
+/// صف: رحلة مفتوحة + عناويني المحفوظة — بنفس حجم أزرار نوع الرحلة.
+/// في الواجهة RTL: «عناويني» على يسار «رحلة مفتوحة».
+class _OpenTripAndSavedRow extends StatelessWidget {
+  const _OpenTripAndSavedRow({
+    required this.onOpenTrip,
+    required this.onSavedPlaces,
+  });
 
-  final VoidCallback onTap;
+  final VoidCallback onOpenTrip;
+  final VoidCallback onSavedPlaces;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: 48,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
-          color: TaxiD.primary,
-        ),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(14),
-            child: const Center(
-              child: Text(
-                'عناويني المحفوظة',
-                style: TextStyle(
-                  fontFamily: 'Cairo',
-                  fontSize: 16,
-                  fontWeight: FontWeight.w900,
-                  color: Colors.white,
-                ),
-              ),
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: const Color(0xFF145B66).withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Row(
+        children: [
+          // يمين الشاشة في RTL
+          Expanded(
+            child: _ModeOption(
+              label: 'رحلة مفتوحة',
+              selected: true,
+              activeColor: AppColors.accent,
+              activeForeground: const Color(0xFF1A1205),
+              onTap: onOpenTrip,
             ),
           ),
-        ),
+          const SizedBox(width: 4),
+          // يسار الشاشة في RTL
+          Expanded(
+            child: _ModeOption(
+              label: 'عناويني المحفوظة',
+              selected: false,
+              onTap: onSavedPlaces,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2588,7 +2664,9 @@ class _ActiveTripBanner extends StatelessWidget {
               ),
             ),
           ),
-          if (request.canCustomerCancel || request.canCustomerCompleteTrip) ...[
+          if (request.canCustomerCancel ||
+              request.canCustomerCompleteTrip ||
+              request.canCustomerStartMeter) ...[
             const SizedBox(height: 10),
             TaxiCustomerTripActions(request: request),
           ],
@@ -2786,6 +2864,7 @@ class _FareOptionCard extends StatelessWidget {
   final bool isSelected;
   final VoidCallback onTap;
   final bool enabled;
+  final bool comingSoon;
 
   const _FareOptionCard({
     required this.type,
@@ -2793,6 +2872,7 @@ class _FareOptionCard extends StatelessWidget {
     required this.isSelected,
     required this.onTap,
     this.enabled = true,
+    this.comingSoon = false,
   });
 
   @override
@@ -2865,9 +2945,9 @@ class _FareOptionCard extends StatelessWidget {
                           color: const Color(0xFFEEF2F4),
                           borderRadius: BorderRadius.circular(6),
                         ),
-                        child: const Text(
-                          'غير متاح حالياً',
-                          style: TextStyle(
+                        child: Text(
+                          comingSoon ? 'قريباً' : 'غير متاح حالياً',
+                          style: const TextStyle(
                             fontFamily: 'Cairo',
                             fontSize: 10,
                             fontWeight: FontWeight.w800,

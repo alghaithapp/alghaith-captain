@@ -16,7 +16,6 @@ import '../../models/taxi_request.dart';
 import '../../utils/taxi_rating_navigation.dart';
 import 'taxi_customer_account_screen.dart';
 import 'taxi_customer_tabs.dart';
-import 'taxi_open_trip_screen.dart';
 import 'taxi_request_screen.dart';
 
 /// واجهة خدمة التكسي للزبون — شريط سفلي بدل القائمة الجانبية.
@@ -47,7 +46,7 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
     await provider.loadFavoritePlaces();
     await provider.checkPendingRating();
 
-    // اتصال Socket.io لحظي: الزبون يستقبل تحديثات حالة الرحلة فوراً.
+    // اتصال Socket.io لحظي: حالة الرحلة + موقع الكابتن للخريطة الفورية.
     if (phone != null && phone.trim().isNotEmpty) {
       TaxiSocketService.instance.connectCustomer(
         phone: phone,
@@ -55,13 +54,25 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
           if (!mounted) return;
           unawaited(context.read<TaxiProvider>().loadActiveRequest());
         },
+        onLocation: (data) {
+          if (!mounted) return;
+          context.read<TaxiProvider>().applySocketLocationUpdate(data);
+        },
       );
     }
   }
 
   @override
   void dispose() {
-    context.read<TaxiProvider>().stopPolling();
+    final taxi = context.read<TaxiProvider>();
+    final active = taxi.currentRequest;
+    final keepAlive = active != null &&
+        !active.isCompleted &&
+        !active.isCancelled;
+    // إبقاء التحديثات حيّة إذا خرج الزبون والطلب ما زال نشطاً.
+    if (!keepAlive) {
+      taxi.stopPolling();
+    }
     super.dispose();
   }
 
@@ -115,13 +126,6 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
     context.read<TaxiProvider>().loadActiveRequest();
   }
 
-  /// فتح صفحة "رحلة مفتوحة" — صفحة كاملة خاصة بالخدمة.
-  void _openOpenTrip() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const TaxiOpenTripScreen()),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return Directionality(
@@ -143,7 +147,8 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
               child: const TaxiCurrentRequestTab(),
             ),
             _TaxiTabPage(
-              title: 'سجل الطلبات',
+              title: 'سجل الرحلات',
+              subtitle: 'رحلاتك المكتملة والملغاة',
               onBackToMap: _openMapTab,
               child: TaxiHistoryTab(onReplayTrip: _replayTripFromHistory),
             ),
@@ -154,9 +159,11 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
             ),
             _TaxiTabPage(
               title: 'حسابي',
+              subtitle: 'حسابك في خدمة طلب التكسي',
               onBackToMap: _openMapTab,
               child: TaxiCustomerAccountScreen(
                 onUseSavedPlace: _useSavedPlaceForTrip,
+                onOpenHistory: () => _openBottomTab(1),
               ),
             ),
           ],
@@ -165,10 +172,10 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
           color: Colors.transparent,
           child: Container(
             margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-            height: 62,
+            height: 99,
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.78),
-              borderRadius: BorderRadius.circular(32),
+              borderRadius: BorderRadius.circular(36),
               border: Border.all(
                 color: Colors.white.withValues(alpha: 0.6),
               ),
@@ -186,7 +193,7 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
               ],
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(32),
+              borderRadius: BorderRadius.circular(36),
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
                 child: Row(
@@ -203,11 +210,6 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
                       Icons.history_rounded,
                       Icons.history,
                       'السجل',
-                    ),
-                    _buildNavAction(
-                      Icons.speed_rounded,
-                      'مفتوحة',
-                      onTap: _openOpenTrip,
                     ),
                     _buildNavItem(
                       2,
@@ -257,7 +259,7 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
               child: Icon(
                 isActive ? activeIcon : inactiveIcon,
                 key: ValueKey<bool>(isActive),
-                size: 24,
+                size: 30,
                 color: isActive
                     ? AppColors.primary
                     : Colors.grey.shade500,
@@ -268,7 +270,7 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
               duration: const Duration(milliseconds: 200),
               style: TextStyle(
                 fontFamily: 'Cairo',
-                fontSize: 10,
+                fontSize: 16,
                 fontWeight: isActive ? FontWeight.w800 : FontWeight.w500,
                 color: isActive ? AppColors.primary : Colors.grey.shade500,
               ),
@@ -283,38 +285,11 @@ class _TaxiCustomerShellState extends State<TaxiCustomerShell> {
       ),
     );
   }
-
-  /// زر تنقّل يفتح صفحة (وليس تبويب) — يستخدم للخدمات مثل "رحلة مفتوحة".
-  Widget _buildNavAction(IconData icon, String label, {VoidCallback? onTap}) {
-    return Expanded(
-      child: GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 24, color: AppColors.accent),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: 'Cairo',
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
-                color: AppColors.accent,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class _TaxiTabPage extends StatelessWidget {
   final String title;
+  final String? subtitle;
   final Widget child;
   final VoidCallback onBackToMap;
 
@@ -322,29 +297,70 @@ class _TaxiTabPage extends StatelessWidget {
     required this.title,
     required this.child,
     required this.onBackToMap,
+    this.subtitle,
   });
 
   @override
   Widget build(BuildContext context) {
+    final branded = subtitle != null && subtitle!.trim().isNotEmpty;
+
     return Scaffold(
       backgroundColor: const Color(0xFFF2F2F7),
       appBar: AppBar(
         leading: IconButton(
           onPressed: onBackToMap,
-          icon: const Icon(Icons.map_outlined, color: AppColors.primary),
+          icon: Icon(
+            branded ? Icons.arrow_forward_rounded : Icons.map_outlined,
+            color: branded ? Colors.white : AppColors.primary,
+          ),
           tooltip: 'طلب رحلة',
         ),
-        title: Text(
-          title,
-          style: const TextStyle(
-            fontFamily: 'Cairo',
-            fontWeight: FontWeight.w900,
-          ),
-        ),
-        centerTitle: true,
-        backgroundColor: Colors.white,
-        foregroundColor: Colors.black,
+        title: branded
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontFamily: 'Cairo',
+                      fontWeight: FontWeight.w900,
+                      fontSize: 18,
+                      color: Colors.white,
+                    ),
+                  ),
+                  Text(
+                    subtitle!,
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                      color: Colors.white.withValues(alpha: 0.85),
+                    ),
+                  ),
+                ],
+              )
+            : Text(
+                title,
+                style: const TextStyle(
+                  fontFamily: 'Cairo',
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+        centerTitle: !branded,
+        backgroundColor: branded ? AppColors.primary : Colors.white,
+        foregroundColor: branded ? Colors.white : Colors.black,
         elevation: 0,
+        flexibleSpace: branded
+            ? Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF1A6D7A), AppColors.primary],
+                  ),
+                ),
+              )
+            : null,
       ),
       body: child,
     );

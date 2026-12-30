@@ -7,9 +7,15 @@ import 'package:provider/provider.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../models/taxi_request.dart';
 import '../../providers/taxi_provider.dart';
+import '../../utils/taxi_distance_calculator.dart';
+import '../../utils/taxi_driver_location.dart';
+import '../../utils/taxi_driver_pickup_road_distance.dart';
 import '../../utils/taxi_driver_request_actions.dart';
 import '../../utils/taxi_stop_wait_options.dart';
+import '../../widgets/taxi_admin_request_badge.dart';
 import '../../widgets/taxi_party_avatar.dart';
+import '../../widgets/taxi_trip_kind_badge.dart';
+import '../../../../services/taxi_request_coordinator.dart';
 import 'driver_earnings_screen.dart';
 
 /// تنبيه طلب تكسي بملء الشاشة — ليس مكالمة هاتفية.
@@ -29,13 +35,18 @@ class DriverIncomingRequestScreen extends StatefulWidget {
 class _DriverIncomingRequestScreenState
     extends State<DriverIncomingRequestScreen>
     with SingleTickerProviderStateMixin {
+  static const _timeoutSeconds = 60;
+
   late final AnimationController _pulseController;
-  Timer? _timeout;
+  Timer? _countdownTimer;
+  int _secondsRemaining = _timeoutSeconds;
   bool _resolved = false;
   bool _accepting = false;
   bool _rejecting = false;
   TaxiProvider? _taxi;
   bool _seenInIncomingList = false;
+  String? _awayLabel;
+  bool _awayLoading = false;
 
   @override
   void initState() {
@@ -44,10 +55,17 @@ class _DriverIncomingRequestScreenState
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     )..repeat();
-    _timeout = Timer(const Duration(seconds: 60), () {
-      if (mounted && !_resolved) {
-        unawaited(_onDismiss());
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted || _resolved) {
+        timer.cancel();
+        return;
       }
+      if (_secondsRemaining <= 1) {
+        timer.cancel();
+        unawaited(_onDismiss());
+        return;
+      }
+      setState(() => _secondsRemaining--);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -56,13 +74,31 @@ class _DriverIncomingRequestScreenState
           .any((r) => r.id == widget.request.id);
       _taxi?.addListener(_onTaxiChanged);
       unawaited(_verifyStillAvailable());
+      unawaited(_loadRoadAwayLabel());
+    });
+  }
+
+  Future<void> _loadRoadAwayLabel() async {
+    if (!mounted) return;
+    final (driverLat, driverLng) = resolveDriverMapLatLng(context);
+    setState(() => _awayLoading = true);
+    final label = await TaxiDriverPickupRoadDistance.awayLabel(
+      driverLat: driverLat,
+      driverLng: driverLng,
+      pickupLat: widget.request.pickupLat,
+      pickupLng: widget.request.pickupLng,
+    );
+    if (!mounted) return;
+    setState(() {
+      _awayLabel = label;
+      _awayLoading = false;
     });
   }
 
   @override
   void dispose() {
     _taxi?.removeListener(_onTaxiChanged);
-    _timeout?.cancel();
+    _countdownTimer?.cancel();
     _pulseController.dispose();
     super.dispose();
   }
@@ -89,33 +125,68 @@ class _DriverIncomingRequestScreenState
           remote.isCancelled ||
           remote.statusKey != 'pending') {
         taxi.handleIncomingCancelled(widget.request.id);
-        await _closeBecauseGone();
+        await _closeBecauseGone(
+          showMessage: true,
+          message: _goneMessageForRemote(remote),
+        );
       }
     } catch (error) {
       if (!mounted || _resolved) return;
       final text = error.toString();
       if (text.contains('لا يمكنك عرض') ||
           text.contains('not available') ||
-          text.contains('ألغى')) {
+          text.contains('ألغى') ||
+          text.contains('قبله كابتن')) {
         taxi.handleIncomingCancelled(widget.request.id);
-        await _closeBecauseGone();
+        await _closeBecauseGone(
+          showMessage: true,
+          message: _goneMessageFromError(text),
+        );
       }
     }
   }
 
-  Future<void> _closeBecauseGone({bool showMessage = true}) async {
+  String _goneMessageForRemote(dynamic remote) {
+    if (remote == null) return 'لم يعد الطلب متاحاً.';
+    final key = (remote.statusKey as String? ?? '').trim().toLowerCase();
+    if (remote.isCancelled == true ||
+        key == 'cancelled' ||
+        key == 'canceled') {
+      return 'ألغى الزبون الطلب.';
+    }
+    if (key != 'pending' && key.isNotEmpty) {
+      return 'قبله كابتن آخر.';
+    }
+    return 'لم يعد الطلب متاحاً.';
+  }
+
+  String _goneMessageFromError(String text) {
+    if (text.contains('قبله كابتن') || text.contains('أخذه كابتن')) {
+      return 'قبله كابتن آخر.';
+    }
+    if (text.contains('ألغى الزبون') && !text.contains('أخذه كابتن')) {
+      return 'ألغى الزبون الطلب.';
+    }
+    return 'لم يعد الطلب متاحاً.';
+  }
+
+  Future<void> _closeBecauseGone({
+    bool showMessage = true,
+    String message = 'لم يعد الطلب متاحاً.',
+  }) async {
     if (_resolved) return;
     _resolved = true;
-    _timeout?.cancel();
+    _countdownTimer?.cancel();
+    await TaxiRequestCoordinator.stopAlertSound();
     if (!mounted) return;
     if (showMessage) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'ألغى الزبون الطلب أو لم يعد متاحاً.',
-            style: TextStyle(fontFamily: 'Cairo'),
+            message,
+            style: const TextStyle(fontFamily: 'Cairo'),
           ),
-          backgroundColor: Color(0xFFDC2626),
+          backgroundColor: const Color(0xFFDC2626),
         ),
       );
     }
@@ -125,7 +196,8 @@ class _DriverIncomingRequestScreenState
   Future<void> _onDismiss() async {
     if (_resolved) return;
     _resolved = true;
-    _timeout?.cancel();
+    _countdownTimer?.cancel();
+    await TaxiRequestCoordinator.stopAlertSound();
     if (!mounted) return;
     Navigator.of(context).pop(false);
   }
@@ -133,12 +205,42 @@ class _DriverIncomingRequestScreenState
   Future<void> _onAccept() async {
     if (_resolved || _accepting || _rejecting) return;
     setState(() => _accepting = true);
-    final ok = await handleDriverAcceptRequest(context, widget.request);
+    await TaxiRequestCoordinator.stopAlertSound();
+    final taxi = context.read<TaxiProvider>();
+    // لا نفتح شاشة الرحلة هنا — وإلا تُدفع فوق هذه النافذة وpop يغلق الرحلة لا التنبيه.
+    final future = handleDriverAcceptRequest(
+      context,
+      widget.request,
+      navigateToTrip: false,
+    );
+    // بعد الجزء التزامني من acceptRequest تظهر الرحلة فوراً — أغلق التنبيه دون انتظار الشبكة.
+    await Future<void>.delayed(Duration.zero);
+    if (!mounted) return;
+    if (taxi.currentRequest?.id == widget.request.id) {
+      _resolved = true;
+      _countdownTimer?.cancel();
+      Navigator.of(context).pop(true);
+      final ok = await future;
+      if (!ok) {
+        final error = taxi.error ?? '';
+        if (error.contains('ألغى') ||
+            error.contains('قبله كابتن') ||
+            error.contains('أخذه كابتن') ||
+            error.contains('لم يعد الطلب') ||
+            error.toLowerCase().contains('not available')) {
+          // الرحلة تراجعت محلياً؛ لا حاجة لإجراء إضافي هنا.
+        }
+      }
+      return;
+    }
+
+    final ok = await future;
     if (!mounted) return;
     setState(() => _accepting = false);
     if (!ok) {
-      final error = context.read<TaxiProvider>().error ?? '';
+      final error = taxi.error ?? '';
       if (error.contains('ألغى') ||
+          error.contains('قبله كابتن') ||
           error.contains('أخذه كابتن') ||
           error.contains('لم يعد الطلب') ||
           error.toLowerCase().contains('not available')) {
@@ -147,7 +249,7 @@ class _DriverIncomingRequestScreenState
       return;
     }
     _resolved = true;
-    _timeout?.cancel();
+    _countdownTimer?.cancel();
     if (!mounted) return;
     Navigator.of(context).pop(true);
   }
@@ -155,10 +257,15 @@ class _DriverIncomingRequestScreenState
   Future<void> _onReject() async {
     if (_resolved || _accepting || _rejecting) return;
     setState(() => _rejecting = true);
-    await handleDriverRejectRequest(context, widget.request);
+    await TaxiRequestCoordinator.stopAlertSound();
+    final future = handleDriverRejectRequest(context, widget.request);
+    // الاختفاء الفوري من القائمة يحدث قبل انتظار الشبكة.
+    await Future<void>.delayed(Duration.zero);
     if (!mounted) return;
-    setState(() => _rejecting = false);
-    await _onDismiss();
+    _resolved = true;
+    _countdownTimer?.cancel();
+    Navigator.of(context).pop(false);
+    unawaited(future);
   }
 
   @override
@@ -167,10 +274,12 @@ class _DriverIncomingRequestScreenState
     final customerName = request.customerNameAr.trim().isNotEmpty
         ? request.customerNameAr.trim()
         : 'زبون';
-    final distanceLabel = request.billedDistanceKm > 0
-        ? '${request.billedDistanceKm.toStringAsFixed(1)} كم'
+    final awayLabel = _awayLabel;
+    final tripDistanceLabel = request.billedDistanceKm > 0
+        ? 'الرحلة ${TaxiDistanceCalculator.formatDistanceKm(request.billedDistanceKm)}'
         : null;
     final busy = _accepting || _rejecting;
+    final title = 'طلب تكسي جديد';
 
     return PopScope(
       canPop: false,
@@ -188,84 +297,89 @@ class _DriverIncomingRequestScreenState
               gradient: LinearGradient(
                 colors: [
                   Color(0xFF0C4A6E),
-                  Color(0xFF0369A1),
+                  Color(0xFF1A7A88),
                   Color(0xFF0F172A),
                 ],
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
+                stops: [0.0, 0.38, 1.0],
               ),
             ),
             child: SafeArea(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.local_taxi_rounded,
-                          color: Colors.white,
-                          size: 28,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                request.isAdminCustomer
-                                    ? 'طلب تكسي — الإدارة'
-                                    : 'طلب تكسي جديد',
-                                style: const TextStyle(
-                                  fontFamily: 'Cairo',
-                                  fontSize: 20,
-                                  fontWeight: FontWeight.w900,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const Text(
-                                'اضغط قبول للاستلام',
-                                style: TextStyle(
-                                  fontFamily: 'Cairo',
-                                  fontSize: 13,
-                                  color: Colors.white70,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (distanceLabel != null)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              distanceLabel,
-                              style: const TextStyle(
-                                fontFamily: 'Cairo',
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                    const Spacer(),
                     FadeInDown(
-                      duration: const Duration(milliseconds: 350),
-                      child: _PulsingTaxiIcon(controller: _pulseController),
-                    ),
-                    const SizedBox(height: 24),
-                    FadeInUp(
+                      duration: const Duration(milliseconds: 280),
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  title,
+                                  style: const TextStyle(
+                                    fontFamily: 'Cairo',
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w900,
+                                    color: Colors.white,
+                                    height: 1.2,
+                                  ),
+                                ),
+                                if (request.isAdminCustomer) ...[
+                                  const SizedBox(height: 8),
+                                  const TaxiAdminRequestBadge(
+                                    compact: true,
+                                    onDark: true,
+                                  ),
+                                ],
+                                const SizedBox(height: 4),
+                                const Text(
+                                  'اضغط قبول للاستلام فوراً',
+                                  style: TextStyle(
+                                    fontFamily: 'Cairo',
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          _CountdownRing(
+                            secondsRemaining: _secondsRemaining,
+                            totalSeconds: _timeoutSeconds,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    FadeInDown(
+                      duration: const Duration(milliseconds: 320),
+                      child: Column(
+                        children: [
+                          _PulsingTaxiIcon(controller: _pulseController),
+                          const SizedBox(height: 10),
+                          Text(
+                            '🔔 تنبيه صوتي نشط',
+                            style: TextStyle(
+                              fontFamily: 'Cairo',
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.accentLight.withValues(alpha: 0.95),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    FadeInUp(
+                      duration: const Duration(milliseconds: 300),
+                      child: Row(
                         children: [
                           TaxiPartyAvatar(
                             photoUrl: request.customerPhoto,
@@ -273,57 +387,95 @@ class _DriverIncomingRequestScreenState
                             radius: 28,
                           ),
                           const SizedBox(width: 14),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                customerName,
-                                style: const TextStyle(
-                                  fontFamily: 'Cairo',
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w900,
-                                  color: Colors.white,
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  customerName,
+                                  style: const TextStyle(
+                                    fontFamily: 'Cairo',
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.w900,
+                                    color: Colors.white,
+                                  ),
                                 ),
-                              ),
-                              Text(
-                                request.taxiType.labelAr,
-                                style: const TextStyle(
-                                  fontFamily: 'Cairo',
-                                  fontSize: 14,
-                                  color: Colors.white70,
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    _InfoChip(label: request.taxiType.labelAr),
+                                    if (_awayLoading)
+                                      const _InfoChip(label: 'حساب المسافة…')
+                                    else if (awayLabel != null)
+                                      _InfoChip(
+                                        label: awayLabel,
+                                        highlighted: true,
+                                      ),
+                                    if (tripDistanceLabel != null)
+                                      _InfoChip(label: tripDistanceLabel),
+                                    TaxiTripKindBadge(
+                                      request: request,
+                                      compact: true,
+                                      onDark: true,
+                                    ),
+                                  ],
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 16),
                     FadeInUp(
-                      delay: const Duration(milliseconds: 80),
+                      delay: const Duration(milliseconds: 60),
+                      duration: const Duration(milliseconds: 320),
                       child: Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(18),
+                          color: Colors.white.withValues(alpha: 0.11),
+                          borderRadius: BorderRadius.circular(20),
                           border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.18),
+                            color: Colors.white.withValues(alpha: 0.16),
                           ),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             _RouteRow(
-                              icon: Icons.trip_origin,
-                              iconColor: AppColors.accent,
-                              label: 'من',
+                              dotColor: AppColors.accent.withValues(alpha: 0.55),
+                              label: 'من — نقطة الانطلاق',
                               address: request.pickupAddressAr,
                             ),
+                            if (_awayLoading) ...[
+                              const SizedBox(height: 8),
+                              const Text(
+                                'جاري حساب مسافة الطريق…',
+                                style: TextStyle(
+                                  fontFamily: 'Cairo',
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF7DD3FC),
+                                ),
+                              ),
+                            ] else if (awayLabel != null) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                awayLabel,
+                                style: const TextStyle(
+                                  fontFamily: 'Cairo',
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF7DD3FC),
+                                ),
+                              ),
+                            ],
                             if (request.waypoints.isNotEmpty) ...[
-                              const SizedBox(height: 12),
+                              const SizedBox(height: 14),
                               _RouteRow(
-                                icon: Icons.flag_rounded,
-                                iconColor: const Color(0xFFF59E0B),
+                                dotColor: const Color(0xFFF59E0B),
                                 label: 'توقف',
                                 address: request.waypoints.first.address,
                               ),
@@ -344,12 +496,16 @@ class _DriverIncomingRequestScreenState
                                 ),
                               ],
                             ],
-                            const SizedBox(height: 12),
+                            const SizedBox(height: 14),
                             _RouteRow(
-                              icon: Icons.place_rounded,
-                              iconColor: const Color(0xFFEF4444),
-                              label: 'إلى',
+                              dotColor: const Color(0xFFEF4444),
+                              label: 'إلى — الوجهة',
                               address: request.dropoffAddressAr,
+                            ),
+                            const SizedBox(height: 14),
+                            Divider(
+                              height: 1,
+                              color: Colors.white.withValues(alpha: 0.12),
                             ),
                             const SizedBox(height: 14),
                             Row(
@@ -361,14 +517,15 @@ class _DriverIncomingRequestScreenState
                                     fontFamily: 'Cairo',
                                     color: Colors.white70,
                                     fontSize: 14,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                                 Text(
                                   DriverEarningsScreen.moneyLabel(request.fare),
                                   style: const TextStyle(
                                     fontFamily: 'Cairo',
-                                    color: Colors.white,
-                                    fontSize: 22,
+                                    color: Color(0xFFFBBF24),
+                                    fontSize: 23,
                                     fontWeight: FontWeight.w900,
                                   ),
                                 ),
@@ -380,7 +537,8 @@ class _DriverIncomingRequestScreenState
                     ),
                     const Spacer(),
                     FadeInUp(
-                      delay: const Duration(milliseconds: 120),
+                      delay: const Duration(milliseconds: 100),
+                      duration: const Duration(milliseconds: 320),
                       child: Row(
                         children: [
                           Expanded(
@@ -388,10 +546,12 @@ class _DriverIncomingRequestScreenState
                               onPressed: busy ? null : _onReject,
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: Colors.white,
-                                side: const BorderSide(color: Colors.white54),
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.45),
+                                ),
                                 padding: const EdgeInsets.symmetric(vertical: 16),
                                 shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
+                                  borderRadius: BorderRadius.circular(16),
                                 ),
                               ),
                               child: _rejecting
@@ -407,7 +567,7 @@ class _DriverIncomingRequestScreenState
                                       'رفض',
                                       style: TextStyle(
                                         fontFamily: 'Cairo',
-                                        fontWeight: FontWeight.w800,
+                                        fontWeight: FontWeight.w900,
                                         fontSize: 16,
                                       ),
                                     ),
@@ -416,40 +576,170 @@ class _DriverIncomingRequestScreenState
                           const SizedBox(width: 12),
                           Expanded(
                             flex: 2,
-                            child: FilledButton(
-                              onPressed: busy ? null : _onAccept,
-                              style: FilledButton.styleFrom(
-                                backgroundColor: AppColors.primary,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 16),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                              ),
-                              child: _accepting
-                                  ? const SizedBox(
-                                      width: 22,
-                                      height: 22,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  : const Text(
-                                      'قبول الطلب',
-                                      style: TextStyle(
-                                        fontFamily: 'Cairo',
-                                        fontWeight: FontWeight.w900,
-                                        fontSize: 16,
-                                      ),
-                                    ),
+                            child: _AcceptButton(
+                              busy: _accepting,
+                              enabled: !busy,
+                              onPressed: _onAccept,
                             ),
                           ),
                         ],
                       ),
                     ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'زر الرجوع يغلق الشاشة دون رفض — الطلب يبقى في القائمة',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white.withValues(alpha: 0.45),
+                      ),
+                    ),
                   ],
                 ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CountdownRing extends StatelessWidget {
+  final int secondsRemaining;
+  final int totalSeconds;
+
+  const _CountdownRing({
+    required this.secondsRemaining,
+    required this.totalSeconds,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = secondsRemaining / totalSeconds;
+    return SizedBox(
+      width: 54,
+      height: 54,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          SizedBox(
+            width: 54,
+            height: 54,
+            child: CircularProgressIndicator(
+              value: progress.clamp(0.0, 1.0),
+              strokeWidth: 4,
+              backgroundColor: Colors.white.withValues(alpha: 0.14),
+              color: AppColors.accent,
+            ),
+          ),
+          Text(
+            '$secondsRemaining',
+            style: const TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 14,
+              fontWeight: FontWeight.w900,
+              color: Color(0xFFFBBF24),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InfoChip extends StatelessWidget {
+  final String label;
+  final bool highlighted;
+
+  const _InfoChip({
+    required this.label,
+    this.highlighted = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: highlighted
+            ? AppColors.accent.withValues(alpha: 0.18)
+            : Colors.white.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: highlighted
+              ? AppColors.accent.withValues(alpha: 0.35)
+              : Colors.white.withValues(alpha: 0.14),
+        ),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontFamily: 'Cairo',
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+          color: highlighted ? const Color(0xFFFFD58A) : Colors.white,
+        ),
+      ),
+    );
+  }
+}
+
+class _AcceptButton extends StatelessWidget {
+  final bool busy;
+  final bool enabled;
+  final VoidCallback onPressed;
+
+  const _AcceptButton({
+    required this.busy,
+    required this.enabled,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: AppColors.accentGradientLinear,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.accent.withValues(alpha: 0.38),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: enabled ? onPressed : null,
+          borderRadius: BorderRadius.circular(16),
+          child: Opacity(
+            opacity: enabled ? 1 : 0.72,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: busy
+                    ? const SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.4,
+                          color: Color(0xFF1A1200),
+                        ),
+                      )
+                    : const Text(
+                        'قبول الطلب',
+                        style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontWeight: FontWeight.w900,
+                          fontSize: 16,
+                          color: Color(0xFF1A1200),
+                        ),
+                      ),
               ),
             ),
           ),
@@ -466,47 +756,81 @@ class _PulsingTaxiIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, child) {
-        final scale = 1 + (controller.value * 0.08);
-        return Transform.scale(
-          scale: scale,
-          child: Container(
-            width: 110,
-            height: 110,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: Colors.white.withValues(alpha: 0.14),
-              boxShadow: [
-                BoxShadow(
-                  color: AppColors.accent.withValues(alpha: 0.35),
-                  blurRadius: 28,
-                  spreadRadius: 4,
+    return SizedBox(
+      width: 108,
+      height: 108,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          for (var i = 0; i < 2; i++)
+            AnimatedBuilder(
+              animation: controller,
+              builder: (context, child) {
+                final t = (controller.value + (i * 0.55)) % 1.0;
+                final scale = 0.72 + (t * 0.63);
+                final opacity = (1 - t) * 0.85;
+                return Transform.scale(
+                  scale: scale,
+                  child: Container(
+                    width: 76,
+                    height: 76,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: AppColors.accent
+                            .withValues(alpha: 0.35 * opacity.clamp(0.0, 1.0)),
+                        width: 2,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          AnimatedBuilder(
+            animation: controller,
+            builder: (context, child) {
+              final scale = 1 + (controller.value * 0.06);
+              return Transform.scale(
+                scale: scale,
+                child: Container(
+                  width: 76,
+                  height: 76,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white.withValues(alpha: 0.12),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.2),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.accent.withValues(alpha: 0.25),
+                        blurRadius: 20,
+                        spreadRadius: 2,
+                      ),
+                    ],
+                  ),
+                  child: const Icon(
+                    Icons.local_taxi_rounded,
+                    size: 40,
+                    color: AppColors.accent,
+                  ),
                 ),
-              ],
-            ),
-            child: const Icon(
-              Icons.local_taxi_rounded,
-              size: 56,
-              color: Colors.white,
-            ),
+              );
+            },
           ),
-        );
-      },
+        ],
+      ),
     );
   }
 }
 
 class _RouteRow extends StatelessWidget {
-  final IconData icon;
-  final Color iconColor;
+  final Color dotColor;
   final String label;
   final String address;
 
   const _RouteRow({
-    required this.icon,
-    required this.iconColor,
+    required this.dotColor,
     required this.label,
     required this.address,
   });
@@ -516,8 +840,24 @@ class _RouteRow extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, color: iconColor, size: 20),
-        const SizedBox(width: 8),
+        Container(
+          width: 28,
+          height: 28,
+          decoration: BoxDecoration(
+            color: dotColor.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          alignment: Alignment.center,
+          child: Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: dotColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -527,20 +867,21 @@ class _RouteRow extends StatelessWidget {
                 style: const TextStyle(
                   fontFamily: 'Cairo',
                   fontSize: 11,
-                  color: Colors.white54,
-                  fontWeight: FontWeight.w700,
+                  color: Colors.white70,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
+              const SizedBox(height: 3),
               Text(
                 address.trim().isNotEmpty ? address.trim() : '—',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   fontFamily: 'Cairo',
-                  fontSize: 15,
+                  fontSize: 14,
                   color: Colors.white,
                   fontWeight: FontWeight.w700,
-                  height: 1.25,
+                  height: 1.35,
                 ),
               ),
             ],

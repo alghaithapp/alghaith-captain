@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +12,7 @@ import '../../models/taxi_request.dart';
 import '../../providers/taxi_provider.dart';
 import '../../utils/taxi_driver_request_actions.dart';
 import '../../utils/taxi_labels.dart';
+import '../../widgets/driver_to_pickup_away_text.dart';
 import '../../widgets/taxi_party_avatar.dart';
 import 'driver_trip_screen.dart';
 
@@ -393,6 +396,23 @@ class _BazaarRequestCardState extends State<_BazaarRequestCard> {
           const SizedBox(height: 10),
           _addr(Icons.trip_origin_rounded, TaxiLabels.driverPickupLabel, req.pickupAddressAr),
           const SizedBox(height: 4),
+          DriverToPickupAwayText(
+            pickupLat: req.pickupLat,
+            pickupLng: req.pickupLng,
+            style: const TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: AppColors.primary,
+            ),
+            loadingStyle: const TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: Colors.grey,
+            ),
+          ),
+          const SizedBox(height: 4),
           _addr(Icons.storefront_rounded, TaxiLabels.driverDropoffLabel, req.dropoffAddressAr),
           const SizedBox(height: 10),
           Text(
@@ -411,14 +431,17 @@ class _BazaarRequestCardState extends State<_BazaarRequestCard> {
                 child: OutlinedButton(
                   onPressed: _accepting || _rejecting
                       ? null
-                      : () async {
+                      : () {
                           setState(() => _rejecting = true);
-                          await handleDriverRejectRequest(context, req);
-                          if (mounted) setState(() => _rejecting = false);
-                          if (context.mounted) {
-                            context.findAncestorStateOfType<_DriverBazaarScreenState>()
-                                ?._refresh();
-                          }
+                          unawaited(() async {
+                            await handleDriverRejectRequest(context, req);
+                            if (mounted) setState(() => _rejecting = false);
+                            if (context.mounted) {
+                              context
+                                  .findAncestorStateOfType<_DriverBazaarScreenState>()
+                                  ?._refresh();
+                            }
+                          }());
                         },
                   child: _rejecting
                       ? const SizedBox(
@@ -434,14 +457,17 @@ class _BazaarRequestCardState extends State<_BazaarRequestCard> {
                 child: FilledButton(
                   onPressed: _accepting || _rejecting
                       ? null
-                      : () async {
+                      : () {
                           setState(() => _accepting = true);
-                          await handleDriverAcceptRequest(context, req);
-                          if (mounted) setState(() => _accepting = false);
-                          if (context.mounted) {
-                            context.findAncestorStateOfType<_DriverBazaarScreenState>()
-                                ?._refresh();
-                          }
+                          unawaited(() async {
+                            await handleDriverAcceptRequest(context, req);
+                            if (mounted) setState(() => _accepting = false);
+                            if (context.mounted) {
+                              context
+                                  .findAncestorStateOfType<_DriverBazaarScreenState>()
+                                  ?._refresh();
+                            }
+                          }());
                         },
                   style: FilledButton.styleFrom(backgroundColor: AppColors.primary),
                   child: _accepting

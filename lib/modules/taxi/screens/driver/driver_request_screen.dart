@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -5,11 +7,14 @@ import 'package:provider/provider.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../models/taxi_request.dart';
 import '../../providers/taxi_provider.dart';
+import '../../widgets/taxi_admin_request_badge.dart';
 import '../../widgets/taxi_type_image.dart';
 import '../../widgets/taxi_party_avatar.dart';
+import '../../widgets/taxi_trip_kind_badge.dart';
 import '../../utils/taxi_driver_request_actions.dart';
 import '../../utils/taxi_labels.dart';
 import '../../utils/taxi_stop_wait_options.dart';
+import '../../widgets/driver_to_pickup_away_text.dart';
 import '../../../courier/providers/courier_provider_context.dart';
 import '../../../courier/screens/delivery_requests_screen.dart';
 import '../../../driver/services/driver_service.dart';
@@ -203,15 +208,23 @@ class _RequestCardState extends State<_RequestCard> {
                     color: AppColors.accent, size: 22),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    req.isAdminCustomer
-                        ? 'طلب من الإدارة — ${req.requestNumber}'
-                        : 'طلب جديد — ${req.requestNumber}',
-                    style: const TextStyle(
-                      fontFamily: 'Cairo',
-                      fontSize: 14,
-                      fontWeight: FontWeight.w900,
-                    ),
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'طلب جديد — ${req.requestNumber}',
+                          style: const TextStyle(
+                            fontFamily: 'Cairo',
+                            fontSize: 14,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      if (req.isAdminCustomer) ...[
+                        const SizedBox(width: 8),
+                        const TaxiAdminRequestBadge(compact: true),
+                      ],
+                    ],
                   ),
                 ),
                 TaxiTypeImage(
@@ -263,25 +276,7 @@ class _RequestCardState extends State<_RequestCard> {
                       ),
                       const SizedBox(height: 2),
                       if (req.isAdminCustomer)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF0EA5E9).withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Text(
-                            'طلب من الإدارة',
-                            style: TextStyle(
-                              fontFamily: 'Cairo',
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF0EA5E9),
-                            ),
-                          ),
-                        )
+                        const TaxiAdminRequestBadge(compact: true)
                       else
                         const Text(
                           'زبون التكسي',
@@ -295,6 +290,12 @@ class _RequestCardState extends State<_RequestCard> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 10),
+
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TaxiTripKindBadge(request: req),
             ),
             const SizedBox(height: 10),
 
@@ -320,6 +321,23 @@ class _RequestCardState extends State<_RequestCard> {
                       Text(
                         req.pickupAddressAr,
                         style: const TextStyle(fontFamily: 'Cairo', fontSize: 13),
+                      ),
+                      const SizedBox(height: 2),
+                      DriverToPickupAwayText(
+                        pickupLat: req.pickupLat,
+                        pickupLng: req.pickupLng,
+                        style: const TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.primary,
+                        ),
+                        loadingStyle: const TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.grey,
+                        ),
                       ),
                     ],
                   ),
@@ -472,12 +490,14 @@ class _RequestCardState extends State<_RequestCard> {
                   child: GestureDetector(
                     onTap: _isRejecting || _isAccepting
                         ? null
-                        : () async {
+                        : () {
                             setState(() => _isRejecting = true);
-                            await handleDriverRejectRequest(context, req);
-                            if (mounted) {
-                              setState(() => _isRejecting = false);
-                            }
+                            unawaited(() async {
+                              await handleDriverRejectRequest(context, req);
+                              if (mounted) {
+                                setState(() => _isRejecting = false);
+                              }
+                            }());
                           },
                     child: Container(
                       padding: const EdgeInsets.symmetric(vertical: 13),
@@ -521,12 +541,14 @@ class _RequestCardState extends State<_RequestCard> {
                   child: GestureDetector(
                     onTap: _isAccepting || _isRejecting
                         ? null
-                        : () async {
+                        : () {
                             setState(() => _isAccepting = true);
-                            await handleDriverAcceptRequest(context, req);
-                            if (mounted) {
-                              setState(() => _isAccepting = false);
-                            }
+                            unawaited(() async {
+                              await handleDriverAcceptRequest(context, req);
+                              if (mounted) {
+                                setState(() => _isAccepting = false);
+                              }
+                            }());
                           },
                     child: Container(
                       padding: const EdgeInsets.symmetric(vertical: 13),

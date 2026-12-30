@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/theme/app_colors.dart';
 import '../models/taxi_request.dart';
 import '../providers/taxi_provider.dart';
+import 'taxi_cancel_dialog.dart';
+import 'taxi_complete_trip_sheet.dart';
 
-/// أزرار إلغاء / إنهاء الرحلة للزبون — تظهر حسب حالة الطلب.
+/// أزرار بدء العداد / إلغاء / إنهاء الرحلة للزبون — تظهر حسب حالة الطلب.
 class TaxiCustomerTripActions extends StatefulWidget {
   final TaxiRequest request;
   final VoidCallback? onTripEnded;
@@ -27,49 +30,28 @@ class _TaxiCustomerTripActionsState extends State<TaxiCustomerTripActions> {
     final request = widget.request;
     if (_busy) return;
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          title: const Text(
-            'إلغاء الرحلة',
-            style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w700),
-          ),
-          content: const Text(
-            'هل تريد إلغاء الرحلة؟',
-            style: TextStyle(fontFamily: 'Cairo', fontSize: 15),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('رجوع', style: TextStyle(fontFamily: 'Cairo')),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text(
-                'نعم، إلغاء',
-                style: TextStyle(fontFamily: 'Cairo', color: Colors.red),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (confirmed != true || !mounted) return;
+    final reason = await showTaxiCancelDialog(context);
+    if (reason == null || reason.isEmpty || !mounted) return;
 
     setState(() => _busy = true);
     final provider = context.read<TaxiProvider>();
-    final ok = await provider.cancelRequest(request.id);
+    final bool ok;
+    if (request.canCustomerRequestCancel) {
+      ok = await provider.requestTripCancellation(request.id, reason: reason);
+    } else {
+      ok = await provider.cancelRequest(request.id, reason: reason);
+    }
     if (!mounted) return;
     setState(() => _busy = false);
 
     if (ok) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'تم إلغاء الرحلة',
-            style: TextStyle(fontFamily: 'Cairo'),
+            request.canCustomerRequestCancel
+                ? 'تم إرسال طلب الإلغاء للكابتن'
+                : 'تم إلغاء الرحلة',
+            style: const TextStyle(fontFamily: 'Cairo'),
           ),
         ),
       );
@@ -87,41 +69,48 @@ class _TaxiCustomerTripActionsState extends State<TaxiCustomerTripActions> {
     }
   }
 
+  Future<void> _onStartMeter() async {
+    final request = widget.request;
+    if (!request.canCustomerStartMeter || _busy) return;
+
+    setState(() => _busy = true);
+    final provider = context.read<TaxiProvider>();
+    final ok = await provider.startOpenTripMeter(request.id);
+    if (!mounted) return;
+    setState(() => _busy = false);
+
+    if (ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'تم بدء العداد',
+            style: TextStyle(fontFamily: 'Cairo'),
+          ),
+        ),
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            provider.error ?? 'تعذر بدء العداد',
+            style: const TextStyle(fontFamily: 'Cairo'),
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   Future<void> _onComplete() async {
     final request = widget.request;
     if (!request.canCustomerCompleteTrip || _busy) return;
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => Directionality(
-        textDirection: TextDirection.rtl,
-        child: AlertDialog(
-          title: const Text(
-            'إنهاء الرحلة',
-            style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w700),
-          ),
-          content: const Text(
-            'هل وصلت إلى وجهتك وتريد إنهاء الرحلة؟\n'
-            'استخدم هذا الخيار إذا نسي الكابتن إكمال الطلب.',
-            style: TextStyle(fontFamily: 'Cairo'),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('رجوع', style: TextStyle(fontFamily: 'Cairo')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-  child: const Text(
-    'نعم، أنهيت الرحلة',
-    style: TextStyle(fontFamily: 'Cairo', color: Colors.white),
-  ),
-            ),
-          ],
-        ),
-      ),
+    final confirmed = await showTaxiCompleteTripSheet(
+      context,
+      pickupAddress: request.pickupAddress,
+      dropoffAddress: request.dropoffAddress,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
 
     setState(() => _busy = true);
     final provider = context.read<TaxiProvider>();
@@ -155,14 +144,51 @@ class _TaxiCustomerTripActionsState extends State<TaxiCustomerTripActions> {
   @override
   Widget build(BuildContext context) {
     final request = widget.request;
+    final showStartMeter = request.canCustomerStartMeter;
     final showCancel = request.canCustomerCancel;
     final showComplete = request.canCustomerCompleteTrip;
 
-    if (!showCancel && !showComplete) return const SizedBox.shrink();
+    if (!showStartMeter && !showCancel && !showComplete) {
+      return const SizedBox.shrink();
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (showStartMeter) ...[
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _busy ? null : _onStartMeter,
+              icon: _busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.speed_rounded),
+              label: const Text(
+                'بدء العداد',
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.accent,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+          ),
+          if (showComplete || showCancel) const SizedBox(height: 10),
+        ],
         if (showComplete) ...[
           SizedBox(
             width: double.infinity,

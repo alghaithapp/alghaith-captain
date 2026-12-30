@@ -29,6 +29,17 @@ class DriverProfileFields {
     return raw?.toString().trim() ?? '';
   }
 
+  static String governorate(Map<String, dynamic>? profile) =>
+      profile?['governorate']?.toString().trim() ?? '';
+
+  static String district(Map<String, dynamic>? profile) =>
+      profile?['district']?.toString().trim() ?? '';
+
+  static String locality(Map<String, dynamic>? profile) {
+    final raw = profile?['locality'] ?? profile?['subArea'];
+    return raw?.toString().trim() ?? '';
+  }
+
   static String mukhtarName(Map<String, dynamic>? profile) =>
       profile?['mukhtarName']?.toString().trim() ?? '';
 
@@ -68,12 +79,15 @@ class DriverProfileFields {
         return 'تكتك';
       case 'wazz':
         return 'واز';
+      case 'starx11':
+        return 'ستاركس 11 راكب';
       default:
         return 'تكسي اقتصادي';
     }
   }
 
-  static bool needsVehicleRegistration(String type) => type == 'economic';
+  static bool needsVehicleRegistration(String type) =>
+      type == 'economic' || type == 'starx11';
 
   /// هل جميع المستندات المطلوبة مرفوعة؟
   static bool hasRequiredUploads(Map<String, dynamic>? profile) {
@@ -95,8 +109,18 @@ class DriverProfileFields {
     return parts.length >= 3;
   }
 
+  static bool hasRequiredLocation(Map<String, dynamic>? profile) {
+    if (governorate(profile).isNotEmpty &&
+        district(profile).isNotEmpty &&
+        locality(profile).isNotEmpty) {
+      return true;
+    }
+    // حساب قديم قبل إلزام المنطقة — يُعتبر ضمن الصويرة افتراضياً
+    return area(profile).isNotEmpty || name(profile).isNotEmpty;
+  }
+
   static bool isComplete(Map<String, dynamic>? profile) {
-    final type = taxiTypeOrDefault(profile);
+    final type = taxiType(profile);
     final hasVehicleReg = !needsVehicleRegistration(type) ||
         (vehicleRegFrontImage(profile).isNotEmpty &&
             vehicleRegBackImage(profile).isNotEmpty);
@@ -104,27 +128,19 @@ class DriverProfileFields {
         phone(profile).isNotEmpty &&
         homeAddress(profile).isNotEmpty &&
         vehicleType(profile).isNotEmpty &&
-        area(profile).isNotEmpty &&
+        hasRequiredLocation(profile) &&
         plate(profile).isNotEmpty &&
         mukhtarName(profile).isNotEmpty &&
-        (type == 'tuktuk' || type == 'wazz' || type == 'economic') &&
+        (type == 'tuktuk' ||
+            type == 'wazz' ||
+            type == 'economic' ||
+            type == 'starx11') &&
         profileImage(profile).isNotEmpty &&
         carImage(profile).isNotEmpty &&
         idFrontImage(profile).isNotEmpty &&
         idBackImage(profile).isNotEmpty &&
         residenceCardImage(profile).isNotEmpty &&
         hasVehicleReg;
-  }
-
-  /// هل يوجد ملف كابتن مسجّل سابقاً يكفي لتجاوز شاشة الإعداد الأولى؟
-  /// (حسابات قديمة من تطبيق الغيث قد تفتقد حقولاً جديدة لكنها معتمدة/موجودة).
-  static bool isRegisteredForSession(Map<String, dynamic>? profile) {
-    if (profile == null || profile.isEmpty) return false;
-    if (isApproved(profile)) return true;
-    if (isComplete(profile)) return true;
-    return name(profile).isNotEmpty &&
-        phone(profile).isNotEmpty &&
-        (plate(profile).isNotEmpty || vehicle(profile).isNotEmpty);
   }
 
   static bool isApproved(Map<String, dynamic>? profile) =>

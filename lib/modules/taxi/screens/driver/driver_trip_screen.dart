@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,11 +8,15 @@ import 'package:provider/provider.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../providers/taxi_provider.dart';
 import '../../models/taxi_request.dart';
+import '../../widgets/taxi_admin_request_badge.dart';
+import '../../widgets/taxi_driver_complete_fare_sheet.dart';
 import '../../widgets/taxi_navigation_sheet.dart';
 import '../../widgets/taxi_open_trip_meter.dart';
 import '../../widgets/taxi_party_avatar.dart';
 import '../../widgets/taxi_party_contact_buttons.dart';
+import '../../widgets/taxi_trip_kind_badge.dart';
 import '../../utils/taxi_labels.dart';
+import '../../utils/taxi_fare_calculator.dart';
 import '../../widgets/taxi_trip_stage_strip.dart';
 import '../../utils/taxi_stop_wait_options.dart';
 
@@ -154,16 +160,24 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
       case 'on_way':
         return 'وصلت لموقع الزبون';
       case 'arrived':
-        return 'الزبون ركب — بدء الرحلة';
+        return req.isOpenTrip
+            ? 'صعد زبون — بدء العداد'
+            : 'الزبون ركب — بدء الرحلة';
       case 'picked_up':
       case 'in_progress':
         return req.isBazaarDelivery
             ? 'وصلت للبازار — تحصيل أجرة الذهاب'
-            : 'تم الوصول — إنهاء الرحلة';
+            : req.isStandardRoundTrip
+                ? 'وصلت للوجهة — بدء انتظار العودة'
+                : 'تم الوصول — إنهاء الرحلة';
       case 'return_waiting':
-        return req.isBazaarDelivery ? 'بدء العودة المجانية' : 'بدء العودة';
+        return req.isBazaarDelivery
+            ? 'بدء العودة المجانية'
+            : 'بدء العودة لنقطة الانطلاق';
       case 'return_on_way':
-        return 'وصلت لموقع الزبون';
+        return req.isStandardRoundTrip
+            ? 'وصلت لنقطة انطلاق الزبون'
+            : 'وصلت لموقع الزبون';
       case 'return_arrived':
         return req.isBazaarDelivery
             ? 'إنهاء — العودة مجانية'
@@ -179,59 +193,117 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
     await openTaxiNavigation(context, request: req);
   }
 
-  Future<void> _advance(TaxiProvider taxi) async {
-    if (_isBusy) return;
+  int _suggestedCompleteFare(TaxiRequest req) {
+    if (req.statusKey == 'return_arrived' && req.isBazaarDelivery) return 0;
+    if (req.isOpenTrip && (req.isPickedUp || req.statusKey == 'in_progress')) {
+      // نفس تقريب نهاية الرحلة على السيرفر (أقرب 250).
+      return TaxiFareCalculator.roundFareToNearestStep(req.openTripFareNow);
+    }
+    if (req.isBazaarDelivery &&
+        (req.statusKey == 'picked_up' || req.statusKey == 'in_progress')) {
+      return req.outboundHalfDue;
+    }
+    if (req.returnFareDue > 0 && req.isReturnArrived) return req.returnFareDue;
+    if (req.displayedFare > 0) return req.displayedFare;
+    return req.fare;
+  }
 
-    setState(() => _isBusy = true);
-    try {
-      final id = widget.request.id;
-      final req = widget.request;
-      switch (req.statusKey) {
-        case 'accepted':
-        case 'on_way':
-          await taxi.markTaxiArrived(id);
-          break;
-        case 'arrived':
-          await taxi.markTaxiPickedUp(id);
-          break;
-        case 'picked_up':
-        case 'in_progress':
-          if (req.isBazaarDelivery) {
-            // إكمال رحلة الذهاب عند البازار — يحرّر الكابتن وينشئ طلب عودة
-            // مستقلاً يُستلم حصرياً بكود الرحلة من أي كابتن بازار.
-            final ok = await taxi.completeBazaarOutbound(id);
-            if (ok && mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: const Text(
-                    'اكتملت رحلة الذهاب — سيعيدك كابتن آخر بكود الرحلة.',
-                    style: TextStyle(fontFamily: 'Cairo'),
-                  ),
-                  backgroundColor: AppColors.success,
-                  duration: const Duration(seconds: 3),
-                ),
-              );
-            }
-          } else {
-            await taxi.completeTaxiRequest(id);
-          }
-          break;
-        case 'return_waiting':
-          await taxi.markTaxiReturnOnWay(id);
-          break;
-        case 'return_on_way':
-          await taxi.markTaxiReturnArrived(id);
-          break;
-        case 'return_arrived':
-          await taxi.completeTaxiRequest(id);
-          break;
-        case 'cancel_requested':
-          await taxi.approveTaxiCancellationByDriver(id);
-          break;
+  bool _isFreeReturnComplete(TaxiRequest req) =>
+      req.statusKey == 'return_arrived' && req.isBazaarDelivery;
+
+  bool _allowZeroFareComplete(TaxiRequest req) =>
+      _isFreeReturnComplete(req) ||
+      (req.isReturnArrived && req.returnFareDue <= 0);
+
+  Future<int?> _promptCollectedFare(TaxiRequest req) async {
+    final result = await showTaxiDriverCompleteFareSheet(
+      context,
+      suggestedFare: _suggestedCompleteFare(req),
+      allowFareEdit: !_isFreeReturnComplete(req),
+      isFreeReturn: _isFreeReturnComplete(req),
+      allowZeroFare: _allowZeroFareComplete(req),
+      title: req.isBazaarDelivery &&
+              (req.statusKey == 'picked_up' || req.statusKey == 'in_progress')
+          ? 'تحصيل أجرة الذهاب'
+          : 'إنهاء الرحلة',
+    );
+    return result?.fare;
+  }
+
+  Future<void> _advance(TaxiProvider taxi) async {
+    if (_isBusy || taxi.isBackendActionPending(widget.request.id)) return;
+
+    final id = widget.request.id;
+    final req = widget.request;
+    final statusAtTap = req.statusKey;
+
+    // حوار الأجرة فقط يحتاج انتظار المستخدم — بعده الواجهة تتقدّم فوراً.
+    int? collectedFare;
+    final needsFare = req.driverShouldCollectFare;
+    if (needsFare) {
+      setState(() => _isBusy = true);
+      try {
+        collectedFare = await _promptCollectedFare(req);
+        if (!mounted || collectedFare == null) return;
+      } finally {
+        if (mounted) setState(() => _isBusy = false);
       }
-    } catch (error) {
-      debugPrint('_advance error: $error');
-      if (mounted) {
+    }
+
+    // لا تسمح بالانتقال التالي حتى تأكيد الخادم.
+    setState(() => _isBusy = true);
+
+    unawaited(() async {
+      try {
+        switch (statusAtTap) {
+          case 'accepted':
+          case 'on_way':
+            await taxi.markTaxiArrived(id);
+            break;
+          case 'arrived':
+            await taxi.markTaxiPickedUp(id);
+            break;
+          case 'picked_up':
+          case 'in_progress':
+            if (req.isBazaarDelivery) {
+              final ok = await taxi.completeBazaarOutbound(
+                id,
+                collectedFare: collectedFare,
+              );
+              if (ok && mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: const Text(
+                      'اكتملت رحلة الذهاب — سيعيدك كابتن آخر بكود الرحلة.',
+                      style: TextStyle(fontFamily: 'Cairo'),
+                    ),
+                    backgroundColor: AppColors.success,
+                    duration: const Duration(seconds: 3),
+                  ),
+                );
+              }
+            } else if (req.driverNextTripStatus == 'return_waiting') {
+              await taxi.markTaxiReturnWaiting(id);
+            } else {
+              await taxi.completeTaxiRequest(id, collectedFare: collectedFare);
+            }
+            break;
+          case 'return_waiting':
+            await taxi.markTaxiReturnOnWay(id);
+            break;
+          case 'return_on_way':
+            await taxi.markTaxiReturnArrived(id);
+            break;
+          case 'return_arrived':
+            await taxi.completeTaxiRequest(id, collectedFare: collectedFare);
+            break;
+          case 'cancel_requested':
+            await taxi.approveTaxiCancellationByDriver(id);
+            break;
+        }
+      } catch (error) {
+        debugPrint('_advance error: $error');
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -244,16 +316,17 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
             backgroundColor: Colors.red,
           ),
         );
+      } finally {
+        if (mounted) setState(() => _isBusy = false);
       }
-    } finally {
-      if (mounted) setState(() => _isBusy = false);
-    }
+    }());
   }
 
   @override
   Widget build(BuildContext context) {
-    final taxi = context.read<TaxiProvider>();
+    final taxi = context.watch<TaxiProvider>();
     final req = widget.request;
+    final actionLocked = _isBusy || taxi.isBackendActionPending(req.id);
     final isCancelRequested = req.statusKey == 'cancel_requested';
     final showNav = req.statusKey == 'accepted' ||
         req.statusKey == 'on_way' ||
@@ -383,26 +456,7 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
                       ),
                       if (req.isAdminCustomer) ...[
                         const SizedBox(height: 4),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF0EA5E9)
-                                .withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Text(
-                            'طلب من الإدارة',
-                            style: TextStyle(
-                              fontFamily: 'Cairo',
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF0EA5E9),
-                            ),
-                          ),
-                        ),
+                        const TaxiAdminRequestBadge(compact: true),
                       ],
                     ],
                   ),
@@ -436,6 +490,12 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
               externalCallDefault: true,
             ),
             const SizedBox(height: 14),
+
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TaxiTripKindBadge(request: req),
+            ),
+            const SizedBox(height: 10),
 
             // مسار الأماكن
             _TripRouteTimeline(
@@ -486,8 +546,8 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
                       icon: Icons.check_rounded,
                       color: Colors.red.shade600,
                       filled: true,
-                      isLoading: _isBusy,
-                      onTap: () => _advance(taxi),
+                      isLoading: false,
+                      onTap: actionLocked ? null : () => _advance(taxi),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -498,7 +558,30 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
                       color: AppColors.success,
                       filled: true,
                       isLoading: false,
-                      onTap: () => taxi.rejectTaxiCancellationByDriver(req.id),
+                      onTap: actionLocked
+                          ? null
+                          : () {
+                              final messenger = ScaffoldMessenger.of(context);
+                              unawaited(() async {
+                                try {
+                                  await taxi.rejectTaxiCancellationByDriver(req.id);
+                                } catch (error) {
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        taxiFriendlyError(
+                                          error,
+                                          fallback:
+                                              'تعذر رفض الإلغاء. حاول مرة أخرى.',
+                                        ),
+                                        style: const TextStyle(fontFamily: 'Cairo'),
+                                      ),
+                                      backgroundColor: Colors.red,
+                                    ),
+                                  );
+                                }
+                              }());
+                            },
                     ),
                   ),
                 ],
@@ -516,7 +599,7 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
                             color: AppColors.primary,
                             filled: false,
                             isLoading: false,
-                            onTap: _isBusy
+                            onTap: actionLocked
                                 ? null
                                 : () => _openNavigationFor(req),
                           ),
@@ -529,17 +612,31 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
                           icon: _nextActionIcon,
                           color: AppColors.primary,
                           filled: true,
-                          isLoading: _isBusy,
-                          onTap: () => _advance(taxi),
+                          // لا نُظهر تحميل الشبكة — الحالة تتغيّر فوراً والتزامن في الخلفية.
+                          isLoading: actionLocked,
+                          onTap: actionLocked ? null : () => _advance(taxi),
                         ),
                       ),
                     ],
                   ),
                   if (showTransfer) ...[
                     const SizedBox(height: 10),
-                    _DriverTransferButton(
-                      enabled: !_isBusy,
-                      onTap: () => _confirmTransfer(taxi, req),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _DriverTransferButton(
+                            enabled: !actionLocked,
+                            onTap: () => _confirmTransfer(taxi, req),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _DriverCancelTripButton(
+                            enabled: !actionLocked,
+                            onTap: () => _confirmDriverCancel(taxi, req),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ],
@@ -601,11 +698,15 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
     );
     if (confirmed != true || !mounted) return;
 
-    setState(() => _isBusy = true);
-    try {
-      final ok = await taxi.transferRequest(req.id);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+    final messenger = ScaffoldMessenger.of(context);
+    // الإزالة الفورية من واجهة الكابتن قبل انتظار الشبكة.
+    final future = taxi.transferRequest(req.id);
+    await Future<void>.delayed(Duration.zero);
+    if (mounted) setState(() => _isBusy = false);
+
+    unawaited(() async {
+      final ok = await future;
+      messenger.showSnackBar(
         SnackBar(
           content: Text(
             ok
@@ -616,9 +717,99 @@ class _DriverActiveTripCardState extends State<DriverActiveTripCard> {
           backgroundColor: ok ? Colors.green : Colors.red,
         ),
       );
-    } finally {
-      if (mounted) setState(() => _isBusy = false);
+    }());
+  }
+
+  Future<void> _confirmDriverCancel(TaxiProvider taxi, TaxiRequest req) async {
+    final reasonController = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text(
+          'إلغاء الرحلة؟',
+          style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w800),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'ستُلغى الرحلة فوراً ويحتاج الزبون طلب رحلة جديدة. '
+              'سيُرسل السبب للإدارة للمراجعة (موافقة بلا عقوبة أو رفض مع عقوبة).',
+              style: TextStyle(fontFamily: 'Cairo', height: 1.5),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: reasonController,
+              maxLines: 3,
+              maxLength: 300,
+              decoration: const InputDecoration(
+                hintText: 'اكتب سبب الإلغاء...',
+                hintStyle: TextStyle(fontFamily: 'Cairo'),
+                border: OutlineInputBorder(),
+              ),
+              style: const TextStyle(fontFamily: 'Cairo'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('رجوع', style: TextStyle(fontFamily: 'Cairo')),
+          ),
+          TextButton(
+            onPressed: () {
+              if (reasonController.text.trim().length < 3) return;
+              Navigator.pop(ctx, true);
+            },
+            child: const Text(
+              'تأكيد الإلغاء',
+              style: TextStyle(
+                fontFamily: 'Cairo',
+                fontWeight: FontWeight.w800,
+                color: Color(0xFFE53935),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    final reason = reasonController.text.trim();
+    reasonController.dispose();
+    if (confirmed != true || !mounted) return;
+    if (reason.length < 3) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'يرجى كتابة سبب الإلغاء',
+            style: TextStyle(fontFamily: 'Cairo'),
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
     }
+
+    setState(() => _isBusy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    final future = taxi.driverCancelRequest(req.id, reason: reason);
+    await Future<void>.delayed(Duration.zero);
+    if (mounted) setState(() => _isBusy = false);
+
+    unawaited(() async {
+      final ok = await future;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? 'تم إلغاء الرحلة — بانتظار مراجعة الإدارة'
+                : (taxi.error ?? 'تعذر إلغاء الرحلة'),
+            style: const TextStyle(fontFamily: 'Cairo'),
+          ),
+          backgroundColor: ok ? Colors.orange : Colors.red,
+        ),
+      );
+    }());
   }
 }
 
@@ -886,6 +1077,11 @@ class _DriverHistoryTripCard extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TaxiTripKindBadge(request: req),
                 ),
                 const SizedBox(height: 14),
                 _TripRouteTimeline(
@@ -1293,6 +1489,59 @@ class _DriverTransferButton extends StatelessWidget {
                   color: enabled
                       ? Colors.deepOrange.shade700
                       : Colors.deepOrange.shade200,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DriverCancelTripButton extends StatelessWidget {
+  final bool enabled;
+  final VoidCallback onTap;
+
+  const _DriverCancelTripButton({
+    required this.enabled,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(14),
+        child: Ink(
+          height: 44,
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFEBEE),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0xFFFFCDD2)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.cancel_rounded,
+                size: 18,
+                color: enabled
+                    ? const Color(0xFFC62828)
+                    : const Color(0xFFEF9A9A),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'إلغاء الرحلة',
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: enabled
+                      ? const Color(0xFFC62828)
+                      : const Color(0xFFEF9A9A),
                 ),
               ),
             ],

@@ -4,6 +4,24 @@ import 'dart:math' as math;
 class TaxiDistanceCalculator {
   static const double earthRadiusKm = 6371.0;
 
+  /// أقل مسافة مسموحة لرحلة بوجهة (100 متر).
+  static const double minTripDistanceKm = 0.1;
+
+  /// هل المسافة صالحة لطلب تكسي بوجهة؟
+  static bool isValidTripDistance(double? distanceKm) {
+    final km = distanceKm ?? 0;
+    return km.isFinite && km >= minTripDistanceKm;
+  }
+
+  /// رسالة عند المسافة الصفرية أو القصيرة جداً.
+  static String tooShortDistanceMessage({double? distanceKm}) {
+    final km = distanceKm ?? 0;
+    if (!km.isFinite || km <= 0) {
+      return 'نقطة الوصول مطابقة لنقطة الانطلاق أو المسافة صفر. حدّد وجهة مختلفة.';
+    }
+    return 'المسافة قصيرة جداً (أقل من 100 متر). حدّد نقطة وصول أبعد.';
+  }
+
   /// حساب المسافة بالكيلومتر بين إحداثيتين باستخدام Haversine formula
   static double calculateDistance(
     double lat1,
@@ -50,5 +68,45 @@ class TaxiDistanceCalculator {
     if (!km.isFinite || km < 0) return '—';
     if (km < 10) return '${km.toStringAsFixed(1)} كم';
     return '${km.round()} كم';
+  }
+
+  /// مسافة الكابتن عن نقطة انطلاق الزبون (كم). null إن نقصت الإحداثيات.
+  static double? driverToPickupKm({
+    required double? driverLat,
+    required double? driverLng,
+    required double pickupLat,
+    required double pickupLng,
+  }) {
+    if (driverLat == null || driverLng == null) return null;
+    if (!driverLat.isFinite || !driverLng.isFinite) return null;
+    if (driverLat == 0 && driverLng == 0) return null;
+    if (!pickupLat.isFinite || !pickupLng.isFinite) return null;
+    if (pickupLat == 0 && pickupLng == 0) return null;
+    final km = calculateDistance(driverLat, driverLng, pickupLat, pickupLng);
+    if (!km.isFinite || km < 0) return null;
+    return km;
+  }
+
+  /// مسافة جوية فقط — للفلاتر الداخلية. لعرض الكابتن استخدم
+  /// [TaxiDriverPickupRoadDistance.awayLabel] (مسافة طريق).
+  static String? formatDriverToPickupAwayAr({
+    required double? driverLat,
+    required double? driverLng,
+    required double pickupLat,
+    required double pickupLng,
+  }) {
+    final km = driverToPickupKm(
+      driverLat: driverLat,
+      driverLng: driverLng,
+      pickupLat: pickupLat,
+      pickupLng: pickupLng,
+    );
+    if (km == null) return null;
+    if (km < 0.05) return 'الزبون بجانبك تقريباً';
+    if (km < 1) {
+      final meters = (km * 1000).round().clamp(50, 999);
+      return 'يبعد عنك $meters م';
+    }
+    return 'يبعد عنك ${formatDistanceKm(km)}';
   }
 }

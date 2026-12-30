@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../utils/taxi_distance_calculator.dart';
 
 /// أنواع خدمة التنقل
-enum TaxiType { tuktuk, wazz, economic }
+enum TaxiType { tuktuk, wazz, economic, starx11 }
 
 extension TaxiTypeX on TaxiType {
   String get toApiName {
@@ -14,6 +14,8 @@ extension TaxiTypeX on TaxiType {
         return 'wazz';
       case TaxiType.economic:
         return 'economic';
+      case TaxiType.starx11:
+        return 'starx11';
     }
   }
 
@@ -25,6 +27,8 @@ extension TaxiTypeX on TaxiType {
         return 'واز جيب';
       case TaxiType.economic:
         return 'تكسي اقتصادي';
+      case TaxiType.starx11:
+        return 'ستاركس 11 راكب';
     }
   }
 
@@ -36,6 +40,8 @@ extension TaxiTypeX on TaxiType {
         return 'سيارة جيب';
       case TaxiType.economic:
         return '4 مقاعد، سيارة';
+      case TaxiType.starx11:
+        return '11 مقعد';
     }
   }
 
@@ -48,6 +54,8 @@ extension TaxiTypeX on TaxiType {
         return 'assets/images/taxi_wazz.png';
       case TaxiType.economic:
         return 'assets/images/taxi_economy.png';
+      case TaxiType.starx11:
+        return 'assets/images/taxi_starx11.png';
     }
   }
 
@@ -62,6 +70,8 @@ extension TaxiTypeX on TaxiType {
         return Icons.two_wheeler_rounded;
       case TaxiType.economic:
         return Icons.local_taxi_rounded;
+      case TaxiType.starx11:
+        return Icons.airport_shuttle_rounded;
     }
   }
 
@@ -73,6 +83,8 @@ extension TaxiTypeX on TaxiType {
         return const Color(0xFF1565C0);
       case TaxiType.economic:
         return const Color(0xFF1B5E20);
+      case TaxiType.starx11:
+        return const Color(0xFF6A1B9A);
     }
   }
 
@@ -83,6 +95,9 @@ extension TaxiTypeX on TaxiType {
         return TaxiType.tuktuk;
       case 'wazz':
         return TaxiType.wazz;
+      case 'starx11':
+      case 'starx':
+        return TaxiType.starx11;
       case 'super':
       case 'economic':
       default:
@@ -193,6 +208,14 @@ class TaxiRequest {
   /// طلب صادر من رقم إدارة المنصة — يظهر للكابتن كشارة فقط.
   final bool isAdminCustomer;
 
+  /// طلب أُنشئ من لوحة الأدمن باسم زبون (يتجاوز حصرية الأولوية).
+  final bool createdViaAdmin;
+
+  /// كابتن أولوية لطلبات الاقتصادي (أول 25 ثانية).
+  final String? priorityCaptainPhone;
+  final DateTime? priorityExclusiveUntil;
+  final bool priorityRadarOpened;
+
   /// تكسي البازار
   final String? serviceKind;
   final String? tripCode;
@@ -265,6 +288,10 @@ class TaxiRequest {
     this.isRoundTrip = false,
     this.waitingMinutes,
     this.isAdminCustomer = false,
+    this.createdViaAdmin = false,
+    this.priorityCaptainPhone,
+    this.priorityExclusiveUntil,
+    this.priorityRadarOpened = false,
     this.serviceKind,
     this.tripCode,
     this.outboundFareDue = 0,
@@ -287,6 +314,35 @@ class TaxiRequest {
 
   bool get isBazaarDelivery => serviceKind == 'taxi_delivery';
 
+  /// هل الطلب ما زال محصوراً بكابتن الأولوية (ويُخفى عن غير ذلك الكابتن)؟
+  bool isHiddenByEconomicPriorityFor(String? driverPhone) {
+    if (isBazaarDelivery) return false;
+    if (taxiType != TaxiType.economic) return false;
+    if (priorityRadarOpened) return false;
+    final priorityKey = _phoneLast10(priorityCaptainPhone);
+    // بدون كابتن أولوية في الحمولة = لا حصرية (مثلاً عند إيقاف الأولوية مؤقتاً).
+    if (priorityKey.isEmpty) return false;
+    final myKey = _phoneLast10(driverPhone);
+    DateTime? until = priorityExclusiveUntil;
+    if (until == null && createdAt != null) {
+      until = createdAt!.toUtc().add(const Duration(seconds: 25));
+    }
+    // حمولة Socket ناقصة بدون وقت: أخفِ عن غير كابتن الأولوية.
+    if (until == null) {
+      if (myKey.isEmpty) return true;
+      return myKey != priorityKey;
+    }
+    if (DateTime.now().toUtc().isAfter(until.toUtc())) return false;
+    if (myKey.isEmpty) return true;
+    return myKey != priorityKey;
+  }
+
+  static String _phoneLast10(String? phone) {
+    final digits = (phone ?? '').replaceAll(RegExp(r'\D'), '');
+    if (digits.length < 10) return '';
+    return digits.substring(digits.length - 10);
+  }
+
   bool get isInReturnPhase =>
       isReturnWaiting || isReturnOnWay || isReturnArrived;
 
@@ -300,6 +356,14 @@ class TaxiRequest {
   /// رحلة مفتوحة (عداد): بدون وجهة، والأجرة بالمسافة + الوقت.
   bool get isOpenTrip => tripMode == 'open' || serviceKind == 'open_trip';
 
+  /// نوع الرحلة للكابتن: ذهاب فقط / ذهاب وعودة / مفتوحة / بازار.
+  String get tripKindLabelAr {
+    if (isOpenTrip) return 'رحلة مفتوحة';
+    if (isBazaarDelivery) return 'توصيل بازار';
+    if (isRoundTrip) return 'ذهاب وعودة';
+    return 'ذهاب فقط';
+  }
+
   /// أول 100 متر مجاناً — العداد لا يضيف قيمة للمسافة قبل تجاوزها.
   double get meterFreeDistanceKm => tripFreeKm > 0 ? tripFreeKm : 0.1;
 
@@ -312,6 +376,16 @@ class TaxiRequest {
     final started = meterStartedAt;
     if (started == null) return 0;
     final seconds = DateTime.now().difference(started).inSeconds;
+    return seconds < 0 ? 0 : seconds;
+  }
+
+  /// مدة الرحلة المكتملة بالثواني (من القبول أو بدء العداد حتى الإكمال).
+  int get completedTripDurationSeconds {
+    final end = completedAt;
+    if (end == null) return 0;
+    final start = meterStartedAt ?? acceptedAt ?? createdAt;
+    if (start == null) return 0;
+    final seconds = end.difference(start).inSeconds;
     return seconds < 0 ? 0 : seconds;
   }
 
@@ -370,6 +444,22 @@ class TaxiRequest {
   bool get isReturnOnWay => statusKey == 'return_on_way';
   bool get isReturnArrived => statusKey == 'return_arrived';
 
+  /// رحلة ذهاب وعودة عادية؛ رحلة البازار لها مسار تحصيل منفصل.
+  bool get isStandardRoundTrip => isRoundTrip && !isBazaarDelivery;
+
+  String? get driverNextTripStatus => switch (statusKey) {
+        'accepted' || 'on_way' => 'arrived',
+        'arrived' => 'picked_up',
+        'picked_up' || 'in_progress' =>
+          isStandardRoundTrip ? 'return_waiting' : 'completed',
+        'return_waiting' => 'return_on_way',
+        'return_on_way' => 'return_arrived',
+        'return_arrived' => 'completed',
+        _ => null,
+      };
+
+  bool get driverShouldCollectFare => driverNextTripStatus == 'completed';
+
   bool get canCustomerCancel =>
       !isCompleted && !isCancelled && !isReturnWaiting;
 
@@ -378,7 +468,11 @@ class TaxiRequest {
 
   /// يمكن للزبون إنهاء الرحلة إذا نسي الكابتن (بعد الاستلام فقط).
   bool get canCustomerCompleteTrip =>
-      isReturnArrived || (!isBazaarDelivery && isPickedUp);
+      isReturnArrived || (!isBazaarDelivery && !isRoundTrip && isPickedUp);
+
+  /// يمكن للزبون بدء عداد الرحلة المفتوحة إذا نسي الكابتن بعد الوصول.
+  bool get canCustomerStartMeter =>
+      isOpenTrip && isArrived && meterStartedAt == null;
 
   bool get hasAssignedDriver =>
       isAccepted ||
@@ -651,6 +745,13 @@ class TaxiRequest {
               map['tripType']?.toString() == 'bazaar_round_trip'),
       waitingMinutes: (map['waitingMinutes'] as num?)?.toInt(),
       isAdminCustomer: _parseAdminCustomerFlag(map['isAdminCustomer']),
+      createdViaAdmin: map['createdViaAdmin'] == true ||
+          (map['adminCreatedBy']?.toString().trim().isNotEmpty ?? false),
+      priorityCaptainPhone: map['priorityCaptainPhone']?.toString().trim(),
+      priorityExclusiveUntil: map['priorityExclusiveUntil'] != null
+          ? DateTime.tryParse(map['priorityExclusiveUntil'].toString())
+          : null,
+      priorityRadarOpened: map['priorityRadarOpened'] == true,
       serviceKind: map['serviceKind']?.toString(),
       tripCode: map['tripCode']?.toString(),
       outboundFareDue: (map['outboundFareDue'] as num?)?.toInt() ?? 0,
@@ -727,6 +828,10 @@ class TaxiRequest {
     bool? isRoundTrip,
     int? waitingMinutes,
     bool? isAdminCustomer,
+    bool? createdViaAdmin,
+    String? priorityCaptainPhone,
+    DateTime? priorityExclusiveUntil,
+    bool? priorityRadarOpened,
     String? serviceKind,
     String? tripCode,
     int? outboundFareDue,
@@ -797,6 +902,11 @@ class TaxiRequest {
       isRoundTrip: isRoundTrip ?? this.isRoundTrip,
       waitingMinutes: waitingMinutes ?? this.waitingMinutes,
       isAdminCustomer: isAdminCustomer ?? this.isAdminCustomer,
+      createdViaAdmin: createdViaAdmin ?? this.createdViaAdmin,
+      priorityCaptainPhone: priorityCaptainPhone ?? this.priorityCaptainPhone,
+      priorityExclusiveUntil:
+          priorityExclusiveUntil ?? this.priorityExclusiveUntil,
+      priorityRadarOpened: priorityRadarOpened ?? this.priorityRadarOpened,
       serviceKind: serviceKind ?? this.serviceKind,
       tripCode: tripCode ?? this.tripCode,
       outboundFareDue: outboundFareDue ?? this.outboundFareDue,

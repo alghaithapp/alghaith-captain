@@ -508,6 +508,26 @@ class DatabaseRepository {
     );
   }
 
+  Future<List<Map<String, dynamic>>> getCourierMerchantLinks() async {
+    final result = await ApiClient.instance.get('/db/courier/merchant-links');
+    if (result is! List) return const [];
+    return result
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+  }
+
+  Future<Map<String, dynamic>> requestCourierMerchantLink(
+    Map<String, dynamic> body,
+  ) async {
+    final result = await ApiClient.instance.post(
+      '/db/courier/merchant-links/request',
+      body: body,
+    );
+    if (result is Map) return Map<String, dynamic>.from(result);
+    return const {};
+  }
+
   Future<Map<String, dynamic>?> _loadCustomerProfile(String phone) async {
     final result = await ApiClient.instance.get('/db/customer-profile', queryParameters: {'phone': phone});
     return result is Map ? Map<String, dynamic>.from(result) : null;
@@ -1212,12 +1232,14 @@ class DatabaseRepository {
     required String statusKey,
     required String statusAr,
     required String statusEn,
+    int? collectedFare,
   }) async {
     await ApiClient.instance.post(
       '/db/taxi/status',
       body: {
         'requestId': requestId,
         'statusKey': statusKey,
+        if (collectedFare != null) 'collectedFare': collectedFare,
       },
     );
   }

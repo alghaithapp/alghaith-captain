@@ -18,11 +18,18 @@ class AppConfig {
     defaultValue: 'https://lively-wind-9d98.alghaithapp.workers.dev',
   );
 
-  /// رابط خادم Socket.io على VPS (WebSocket عبر DNS + HTTPS فقط)
+  /// رابط خادم Socket.io اللحظي (Cloudflare عبر HTTPS)
   static const String vpsSocketUrl = String.fromEnvironment(
     'VPS_SOCKET_URL',
-    defaultValue: 'https://socket.alghaithst.com',
+    defaultValue: 'https://alghaith-realtime.alghaithapp.workers.dev',
   );
+
+  static bool get usesCloudflareRealtime {
+    final uri = Uri.tryParse(vpsSocketUrl);
+    return uri?.scheme == 'https' &&
+        (uri?.host == 'alghaith-realtime.alghaithapp.workers.dev' ||
+            uri?.host == 'realtime.alghaithst.com');
+  }
 
   static const String mapboxPublicToken = String.fromEnvironment(
     'MAPBOX_PUBLIC_TOKEN',
@@ -38,11 +45,11 @@ class AppConfig {
       ? _supabaseUrlEnv
       : 'https://gyayjuhrjvxhjjinerdx.supabase.co';
 
-  /// مفتاح anon العام — يُحقن عبر --dart-define=SUPABASE_ANON_KEY عند البناء
-  /// (أضفه في متغيرات بيئة Codemagic من Supabase → Settings → API Keys).
+  /// مفتاح العميل العام لنفس مشروع الغيث؛ يمكن تجاوزه عند البناء.
+  /// يقبل SUPABASE_ANON_KEY مفتاح Publishable أو anon العام.
   static String get supabaseAnonKey => _supabaseAnonKeyEnv.isNotEmpty
       ? _supabaseAnonKeyEnv
-      : 'your-anon-key';
+      : 'sb_publishable_ujx3aLCtNhFN7I8S_SXjjg_zgyoDl3l';
 
   static String? _resolvedMapboxToken;
 

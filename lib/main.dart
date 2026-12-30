@@ -367,7 +367,7 @@ class _CaptainAppState extends State<CaptainApp> {
         return const ExitConfirmScope(child: _LoadingOverlay());
       }
 
-      if (!driver.isDriverRegisteredForSession) {
+      if (!driver.isDriverProfileComplete) {
         return wrapLocation(
           const ExitConfirmScope(child: OperatorSetupScreen(role: 'driver')),
         );

@@ -33,7 +33,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyD343P0c3e8yTFfbapgDYKjwjnrSsf7DE8',
-    appId: '1:1058536503582:android:1dc4319eda01ddd6def10f',
+    appId: '1:1058536503582:android:564d7ed29865767bdef10f',
     messagingSenderId: '1058536503582',
     projectId: 'algaithapp',
     storageBucket: 'algaithapp.firebasestorage.app',
@@ -41,10 +41,10 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions ios = FirebaseOptions(
     apiKey: 'AIzaSyBADwgcdPVuQDdbFvpOh7UWo6kt7ie0Jeg',
-    appId: '1:1058536503582:ios:7115ca6956a8f276def10f',
+    appId: '1:1058536503582:ios:9fc6408a359003f3def10f',
     messagingSenderId: '1058536503582',
     projectId: 'algaithapp',
     storageBucket: 'algaithapp.firebasestorage.app',
-    iosBundleId: 'com.alghaith.app',
+    iosBundleId: 'com.alghaith.captain',
   );
 }
